@@ -199,7 +199,7 @@ curl -X POST -H "X-Admin-Token: 你的口令" https://<你的域名>/refresh
 | 端点 | 内容 | 格式 |
 |---|---|---|
 | `GET /config.json` | 全部站点（默认单源 73、多源合并后 101） | Base58 编码 JSON（MoonTVPlus `CONFIG_SUBSCRIPTION_URL` 用） |
-| `GET /config-safe.json` | 屏蔽成人版 | Base58 编码 JSON |
+| `GET /config-safe.json` | 屏蔽成人版（单源 47，见「成人内容隔离」） | Base58 编码 JSON |
 | `GET /config.txt` | 全部站点 | TVBox TXT |
 | `GET /config-safe.txt` | 屏蔽成人版 | TVBox TXT |
 | `GET /` | 状态页（含数据源、探测状态） | HTML |
@@ -216,6 +216,14 @@ CONFIG_SUBSCRIPTION_URL=https://mtv.your-domain.com/config.json
 ```
 
 家庭场景用 `/config-safe.json`。
+
+### 成人内容隔离
+
+屏蔽版排除两类源：名称/域名关键词命中的（含 `155api`、`aosikazy` 这类伪装站），
+以及探测时按真实片单判定为成人的。探测本来就会拉 `?ac=detail&pg=1`，顺手解析前 40 条的分类名和片名，
+分类命中 ≥2 个强词、或 1 个强词 + ≥2 个片名强词、或片名命中 ≥4 个强词即判定成人；
+`adult` / `adult_hits` 落在探测状态里且**只增不减**，成人站某次返回空列表不会洗白。
+判定结果能从 `/sources`（每行 `adult` / `adult_hits`）和 `/stats`（`adult_count`）复核。
 
 ### 状态码约定
 

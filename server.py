@@ -65,6 +65,8 @@ class ConfigStore:
         self._error_count = 0
         self._site_count = 0
         self._safe_count = 0
+        # 合并后被标记为成人源的站点数（探测按真实片单判定）
+        self._adult_count = 0
         self._last_error = ""
         self._last_duration_ms = 0
         # 探测状态：{domain: {ok, fails, soft, code, detail, ms, last_at}}
@@ -104,7 +106,7 @@ class ConfigStore:
             print(f"  ⚠️ 写入探测状态失败（忽略）: {e}")
 
     def update(self, config_full, tvbox_full, config_safe, tvbox_safe, duration_ms=0,
-               source_stats=None, filtered_count=0):
+               source_stats=None, filtered_count=0, adult_count=0):
         # Base58 编码只在数据更新时做一次（约 20~40ms），请求路径直接取字符串，
         # 避免每次订阅请求都重新编码一遍。
         # 序列化必须用紧凑格式（无缩进、无空格），否则和 Workers 版
@@ -131,12 +133,22 @@ class ConfigStore:
             self._last_duration_ms = duration_ms
             self._source_stats = source_stats or {}
             self._filtered_count = filtered_count
+            self._adult_count = adult_count
 
     # ---- 探测状态 ----
 
     def probe_fails(self, domain):
         with self._lock:
             return (self._probe.get(domain) or {}).get("fails", 0)
+
+    def probe_adult(self, domain):
+        """探测阶段是否按内容判定为成人站（名字/域名看不出来时全靠这个）"""
+        with self._lock:
+            return bool((self._probe.get(domain) or {}).get("adult"))
+
+    def probe_adult_count(self):
+        with self._lock:
+            return sum(1 for e in self._probe.values() if e.get("adult"))
 
     def probe_last_at(self, domain):
         with self._lock:
@@ -159,10 +171,16 @@ class ConfigStore:
                 prev = self._probe.get(domain) or {}
                 hard = (not r.get("ok")) and r.get("weight") == "hard"
                 soft = (not r.get("ok")) and r.get("weight") != "hard"
+                # 成人标记只增不减：只要任何一次探测看到成人特征的片单就一直记住。
+                # 反过来（成人站某次返回空列表就洗白）会让家庭版意外漏出内容。
+                adult = bool(prev.get("adult")) or bool(r.get("adult"))
+                hits = r.get("adult_hits") or prev.get("adult_hits") or []
                 self._probe[domain] = {
                     "ok": bool(r.get("ok")),
                     "fails": 0 if r.get("ok") else prev.get("fails", 0) + (1 if hard else 0),
                     "soft": 0 if r.get("ok") else prev.get("soft", 0) + (1 if soft else 0),
+                    "adult": adult,
+                    "adult_hits": hits[:8],
                     "code": r.get("code", ""),
                     "detail": str(r.get("detail", ""))[:120],
                     "ms": int(r.get("ms", 0)),
@@ -209,7 +227,8 @@ class ConfigStore:
                 state = "flaky"
             rows.append({"domain": domain, "state": state, **{
                 k: e.get(k) for k in ("ok", "fails", "soft", "code", "detail", "ms", "last_at")
-            }})
+            }, "adult": bool(e.get("adult")),
+                "adult_hits": list(e.get("adult_hits") or [])})
         counts = {"alive": 0, "flaky": 0, "unreachable": 0, "dead": 0, "untested": 0}
         for r in rows:
             counts[r["state"]] += 1
@@ -217,6 +236,8 @@ class ConfigStore:
             "probe_updated_at": updated or None,
             "fail_threshold": PROBE_FAIL_THRESHOLD,
             "counts": counts,
+            # 探测按真实片单判定为成人站的域名数（与 /stats 的 adult_count 口径一致）
+            "adult_sources": self.probe_adult_count(),
             "sites": rows,
         }
 
@@ -266,6 +287,7 @@ class ConfigStore:
                 "site_count": self._site_count,
                 "safe_count": self._safe_count,
                 "filtered_count": self._filtered_count,
+                "adult_count": self._adult_count,
                 "source_stats": self._source_stats,
                 "fetch_count": self._fetch_count,
                 "error_count": self._error_count,
@@ -446,6 +468,7 @@ a{{color:#2563eb;text-decoration:none}}a:hover{{text-decoration:underline}}
 <h3>运行状态</h3>
 <p>全部站点: <b>{meta['site_count']}</b> · 屏蔽版: <b>{meta['safe_count']}</b></p>
 <p>探测剔除: <b>{meta['filtered_count']}</b> 个死源 · 数据源: <b>{len(meta['source_stats'])}</b> 个</p>
+<p>内容级成人源: <b>{meta['adult_count']}</b> 个（探测按真实片单判定，已从屏蔽版排除）</p>
 <p>抓取成功: <b>{meta['fetch_count']}</b> 次 · 失败: <b>{meta['error_count']}</b> 次</p>
 <p>最后更新: <b>{meta['last_updated'] or '尚未抓取'}</b></p>
 <p>数据新鲜度: {stale_html}</p>
@@ -502,6 +525,7 @@ a{{color:#2563eb;text-decoration:none}}a:hover{{text-decoration:underline}}
                     "sites": meta["site_count"],
                     "safe_sites": meta["safe_count"],
                     "filtered": meta["filtered_count"],
+                    "adult_sources": meta["adult_count"],
                     "sources": meta["source_stats"],
                     "last_updated": meta["last_updated"] or None,
                     "age_seconds": meta["age_seconds"],
@@ -533,6 +557,8 @@ a{{color:#2563eb;text-decoration:none}}a:hover{{text-decoration:underline}}
                         "name": v.get("name"),
                         "api": v.get("api"),
                         "state": (e or {}).get("state", "untested"),
+                        "adult": bool((e or {}).get("adult")),
+                        "adult_hits": list((e or {}).get("adult_hits") or []),
                         "fails": (e or {}).get("fails", 0),
                         "code": (e or {}).get("code"),
                         "detail": (e or {}).get("detail"),

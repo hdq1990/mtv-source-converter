@@ -11,6 +11,7 @@
 """
 
 import json
+import re
 import ssl
 import time
 import urllib.request
@@ -18,12 +19,17 @@ import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
 from config import SOURCE_URL, FETCH_TIMEOUT, FETCH_RETRIES
+from converter import detect_adult_content
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(BASE58_ALPHABET)}
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+# 探测响应最多读这么多字节：够判断 JSON 结构 + 前 40 条片单，
+# 又不至于把几 MB 的响应全拉进内存（Workers 版同样有这个上限）
+PROBE_BODY_LIMIT = 262144
 
 
 class FatalFetchError(Exception):
@@ -145,6 +151,55 @@ def fetch_with_retry(url=SOURCE_URL, timeout=FETCH_TIMEOUT, retries=FETCH_RETRIE
 # 源可用性探测
 # ---------------------------------------------------------------------------
 
+def _grab_field(text, field, limit=40):
+    """正则从（可能被截断的）响应里捞某个字符串字段——JSON 解析失败时的兜底"""
+    pattern = re.compile(r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)"' % field)
+    out = []
+    for m in pattern.finditer(text):
+        if len(out) >= limit:
+            break
+        raw = m.group(1)
+        try:
+            value = json.loads('"%s"' % raw)
+        except Exception:
+            value = raw
+        if isinstance(value, str) and value:
+            out.append(value[:60] if field == "vod_name" else value)
+    return out
+
+
+def _extract_list_meta(text):
+    """从探测响应里抽出片单的分类名和标题，供成人内容识别"""
+    items = None
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        items = data.get("list") or data.get("data")
+        if isinstance(items, dict):
+            items = items.get("list")
+
+    if isinstance(items, list):
+        types, titles = [], []
+        for it in items[:40]:
+            if not isinstance(it, dict):
+                continue
+            t = it.get("type_name")
+            if isinstance(t, str) and t:
+                types.append(t)
+            n = it.get("vod_name")
+            if isinstance(n, str) and n:
+                titles.append(n[:60])
+        return {"types": types, "titles": titles}
+
+    # 响应在 PROBE_BODY_LIMIT 处被截断时 json.loads 必然失败，
+    # 但前 40 条的字段通常已经完整躺在缓冲区里——正则捞一遍就够判定用了。
+    types = _grab_field(text, "type_name")
+    titles = _grab_field(text, "vod_name")
+    return {"types": types, "titles": titles} if (types or titles) else None
+
+
 def probe_api(api, timeout=8):
     """
     探测一个采集站 API 是否可用。
@@ -153,7 +208,10 @@ def probe_api(api, timeout=8):
     带 query 的多半是「代理型」地址（如 `https://proxy/?url=https://x/api.php`），
     再拼一个 `&ac=...` 会被代理当作目标 URL 的一部分，直接 404。
 
-    返回: dict(ok, code, detail, ms, weight)
+    顺手做成人内容识别：探测请求本来就拿到了片单，多解析一次几乎零成本，
+    比维护一份永远追不上新站的域名黑名单靠得住。
+
+    返回: dict(ok, code, detail, ms, weight, adult, adult_hits)
       weight = "hard" 表示「源本身有问题」（4xx / 返回 RSS 接口）→ 可剔除
       weight = "soft" 表示「可能只是探测端网络问题」（超时/连接失败/5xx）→ 只记录
     """
@@ -168,28 +226,33 @@ def probe_api(api, timeout=8):
         req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                    "Accept": "application/json, text/plain, */*"})
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            body = resp.read(4096).decode("utf-8", errors="replace").strip()
+            body = resp.read(PROBE_BODY_LIMIT).decode("utf-8", errors="replace")
             status = resp.status
     except urllib.error.HTTPError as e:
         hard = 400 <= e.code < 500
         return {"ok": False, "code": "http", "detail": f"HTTP {e.code}",
-                "ms": ms(), "weight": "hard" if hard else "soft"}
+                "ms": ms(), "weight": "hard" if hard else "soft",
+                "adult": False, "adult_hits": []}
     except Exception as e:
         name = type(e).__name__
         code = "timeout" if "timed out" in str(e).lower() or name == "timeout" else "network"
         return {"ok": False, "code": code, "detail": str(e)[:120],
-                "ms": ms(), "weight": "soft"}
+                "ms": ms(), "weight": "soft", "adult": False, "adult_hits": []}
 
     if status >= 400:
         hard = status < 500
         return {"ok": False, "code": "http", "detail": f"HTTP {status}",
-                "ms": ms(), "weight": "hard" if hard else "soft"}
+                "ms": ms(), "weight": "hard" if hard else "soft",
+                "adult": False, "adult_hits": []}
 
-    head = body
+    head = body.strip()
     looks_json = head.startswith("{") or head.startswith("[")
     has_list = '"list"' in head or '"data"' in head or '"code"' in head
     if looks_json and has_list:
-        return {"ok": True, "code": "ok", "detail": "json", "ms": ms(), "weight": "soft"}
+        meta = _extract_list_meta(body)
+        info = detect_adult_content(meta["types"], meta["titles"]) if meta else {"adult": False, "hits": []}
+        return {"ok": True, "code": "ok", "detail": "json", "ms": ms(), "weight": "soft",
+                "adult": info["adult"], "adult_hits": info["hits"]}
 
     # RSS/XML：接口类型不对，MoonTVPlus 的 type=0 只吃苹果 CMS JSON → 硬证据
     is_xml = head.startswith("<?xml") or head.startswith("<rss") or "<rss" in head
@@ -199,7 +262,8 @@ def probe_api(api, timeout=8):
               else "HTML（疑似错误页）" if is_html
               else (head[:60] or "(空响应)"))
     return {"ok": False, "code": "bad_body", "detail": detail,
-            "ms": ms(), "weight": "hard" if is_xml else "soft"}
+            "ms": ms(), "weight": "hard" if is_xml else "soft",
+            "adult": False, "adult_hits": []}
 
 
 def probe_many(apis, timeout=8, concurrency=16):

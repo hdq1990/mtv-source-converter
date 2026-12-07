@@ -19,6 +19,8 @@ ADULT_NAME_KEYWORDS = [
     "湿乐园", "番号", "麻豆", "色仓库", "黑料", "搜A-V",
     "白嫖", "美少女", "色A-V", "清水源", "香系源", "老色X",
     "色猫", "精品X", "大X子",
+    "🔞",      # 很多第三方源直接用这个 emoji 标成人，之前漏了
+    "杏吧", "探花", "嫩模",
 ]
 
 # 成人站过滤关键词（按域名匹配）
@@ -26,7 +28,55 @@ ADULT_DOMAIN_KEYWORDS = [
     "xxavs", "fhapi", "91md", "hsckzy", "heiliaozy", "souav",
     "kxgav", "msnii", "pgxdy", "xrbsp", "gdlsp", "apilsbzy",
     "semaozy", "jingpinx", "apidanaizi",
+    # 2026-12 内容审计补入：这些源名字伪装成普通影视站，但片单是纯硬色情
+    # （依据是实际拉取 ?ac=detail&pg=1 返回的分类与片名）
+    "155api", "aosikazy", "xiaojizy", "slapibf", "apiyutu", "bhziyuan",
+    "vnzyz", "douapi", "ddapi", "jipinvip", "ckzy", "xingba222",
 ]
+
+# 成人内容特征词——用于「内容级」识别（探测时顺手看真实片单）
+#   强词：一旦出现在分类名里，基本只有成人站会用
+#   弱词：正常影视站也可能有（「伦理片」是老电影分类、「主播」是直播分类），单独不算
+ADULT_TYPE_STRONG = [
+    "无码", "有码", "国产自拍", "自拍偷拍", "主播网红", "美女主播", "女优",
+    "熟女", "少妇", "人妻", "嫩模", "巨乳", "美乳", "换脸", "黑料",
+    "探花", "外围", "里番", "糖心", "野战", "车震", "国产传媒", "AV",
+]
+ADULT_TYPE_WEAK = ["伦理", "主播", "网红", "丝袜", "美腿", "福利", "写真"]
+
+# 片名特征词——只收「正常影视剧不会出现」的词。
+# 故意不收 裸 / 骚 / 操 / 逼 这类单字：《裸婚时代》《骚动》《操盘》都是正经剧名。
+ADULT_TITLE_STRONG = [
+    "无码", "有码", "自拍", "偷拍", "探花", "外围", "约炮", "援交",
+    "内射", "中出", "口交", "口爆", "颜射", "自慰", "性爱", "做爱",
+    "淫", "屄", "巨乳", "人妻", "少妇", "熟女", "里番", "猥褻", "盗撮", "痴女",
+]
+
+
+def detect_adult_content(type_names, vod_names):
+    """
+    按内容特征判断一个源是不是成人站（在探测到片单之后调用）。
+
+    判据（宁可放过边界个例，也不要误杀正常影视站）：
+      分类命中 >= 2 个强词                                → 成人
+      分类命中 >= 1 个强词 且 片名命中 >= 2 个强词        → 成人
+      分类命中 >= 1 个弱词 且 片名命中 >= 3 个强词        → 成人
+      片名命中 >= 4 个强词                                → 成人
+    """
+    type_text = " ".join(t for t in type_names if t)
+    title_text = " ".join(t for t in vod_names if t)
+
+    type_strong = [w for w in ADULT_TYPE_STRONG if w in type_text]
+    type_weak = [w for w in ADULT_TYPE_WEAK if w in type_text]
+    title_strong = [w for w in ADULT_TITLE_STRONG if w in title_text]
+
+    adult = (
+        len(type_strong) >= 2
+        or (len(type_strong) >= 1 and len(title_strong) >= 2)
+        or (len(type_weak) >= 1 and len(title_strong) >= 3)
+        or len(title_strong) >= 4
+    )
+    return {"adult": adult, "hits": (type_strong + title_strong)[:8]}
 
 
 def site_domain(site):
@@ -110,7 +160,15 @@ def should_filter_adult(site):
     判断是否为成人站
 
     返回: True 表示应过滤（成人站）
+
+    三种来源任一命中即视为成人：
+      1. 探测阶段按真实片单判定过（site["adult"] == True），名字域名都看不出来时全靠这个
+      2. 名称命中关键词
+      3. 域名命中关键词
     """
+    if site.get("adult") is True:
+        return True
+
     name = site.get("name") or ""
     api = site.get("api") or site.get("apiUrl") or ""
     domain = urlparse(api).netloc.lower() if api else ""

@@ -11,7 +11,7 @@
  */
 
 import { base58Decode } from './base58';
-import type { CmsSite } from './converter';
+import { detectAdultContent, type CmsSite } from './converter';
 
 export interface FetchResult {
   ok: boolean;
@@ -166,6 +166,93 @@ export interface ProbeOutcome {
   ms: number;
   /** 证据强度：hard = 源本身有问题，soft = 可能只是探测端网络问题 */
   weight: 'hard' | 'soft';
+  /** 按真实片单判定的成人站标记（仅在拿到列表时有效） */
+  adult?: boolean;
+  adultHits?: string[];
+}
+
+/** 探测响应最多读这么多字节：够判断 JSON 结构 + 前 40 条片单，又不至于把几 MB 的响应全拉下来 */
+const PROBE_BODY_LIMIT = 262144;
+
+/**
+ * 只读响应前 limit 字节，读够就 cancel 掉连接。
+ *
+ * `await resp.text()` 会把整个响应先收进内存再截断——有的采集站单页几 MB，
+ * Workers 免费套餐只有 10 ms CPU / 128 MB 内存，这种读法纯属浪费；
+ * 按块读够就断开，egress 和 CPU 都省。
+ */
+async function readHead(resp: Response, limit: number): Promise<string> {
+  if (!resp.body) return '';
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const take = value.byteLength > limit - total ? value.subarray(0, limit - total) : value;
+      chunks.push(take);
+      total += take.byteLength;
+    }
+  } finally {
+    // 读够了主动断开（服务端不再继续发），失败无所谓
+    await reader.cancel().catch(() => {});
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+/** 从探测响应里抽出片单的分类名和标题，供成人内容识别 */
+function extractListMeta(text: string): { types: string[]; titles: string[] } | null {
+  try {
+    const data = JSON.parse(text) as { list?: unknown; data?: unknown };
+    let items = data.list ?? data.data;
+    if (items && !Array.isArray(items) && typeof items === 'object') {
+      items = (items as { list?: unknown }).list;
+    }
+    if (Array.isArray(items)) {
+      const types: string[] = [];
+      const titles: string[] = [];
+      for (const it of items.slice(0, 40)) {
+        if (!it || typeof it !== 'object') continue;
+        const rec = it as { type_name?: unknown; vod_name?: unknown };
+        if (typeof rec.type_name === 'string' && rec.type_name) types.push(rec.type_name);
+        if (typeof rec.vod_name === 'string' && rec.vod_name) titles.push(rec.vod_name.slice(0, 60));
+      }
+      return { types, titles };
+    }
+  } catch {
+    // 落到下面的正则兜底
+  }
+
+  // 响应在 PROBE_BODY_LIMIT 处被截断时 JSON.parse 必然失败，
+  // 但前 40 条的字段通常已经完整躺在缓冲区里——正则捞一遍就够判定用了。
+  const grab = (field: string, max: number): string[] => {
+    const out: string[] = [];
+    const re = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`, 'g');
+    let m: RegExpExecArray | null;
+    while (out.length < max && (m = re.exec(text)) !== null) {
+      let v = m[1];
+      try {
+        v = JSON.parse(`"${v}"`) as string;
+      } catch {
+        // 转义不合法就按原样用
+      }
+      if (v) out.push(field === 'vod_name' ? v.slice(0, 60) : v);
+    }
+    return out;
+  };
+
+  const types = grab('type_name', 40);
+  const titles = grab('vod_name', 40);
+  return types.length || titles.length ? { types, titles } : null;
 }
 
 /**
@@ -177,6 +264,9 @@ export interface ProbeOutcome {
  *
  * 判据放宽到「2xx 且 body 里能看出 JSON 结构」，因为有的源返回 `{"data":...}`、
  * 有的 `{"code":1,...}`，只看 JSON.parse 会把活源误杀。
+ *
+ * 顺手做成人内容识别：探测请求本来就拿到了片单，多解析一次几乎零成本，
+ * 比维护一份永远追不上新站的域名黑名单靠得住。
  */
 export async function probeApi(api: string, timeoutMs: number): Promise<ProbeOutcome> {
   const started = Date.now();
@@ -199,11 +289,23 @@ export async function probeApi(api: string, timeoutMs: number): Promise<ProbeOut
       return { ok: false, code: 'http', detail: `HTTP ${resp.status}`, ms, weight: hard ? 'hard' : 'soft' };
     }
 
-    const text = (await resp.text()).slice(0, 4096);
+    const text = await readHead(resp, PROBE_BODY_LIMIT);
     const head = text.trim();
     const looksJson = head.startsWith('{') || head.startsWith('[');
     const hasList = head.includes('"list"') || head.includes('"data"') || head.includes('"code"');
-    if (looksJson && hasList) return { ok: true, code: 'ok', detail: 'json', ms, weight: 'soft' };
+    if (looksJson && hasList) {
+      const meta = extractListMeta(text);
+      const adultInfo = meta ? detectAdultContent(meta.types, meta.titles) : { adult: false, hits: [] };
+      return {
+        ok: true,
+        code: 'ok',
+        detail: 'json',
+        ms,
+        weight: 'soft',
+        adult: adultInfo.adult,
+        adultHits: adultInfo.hits,
+      };
+    }
 
     // 返回 RSS/XML：接口类型不对，MoonTVPlus 的 type=0 只吃苹果 CMS JSON → 硬证据
     const isXml = head.startsWith('<?xml') || head.startsWith('<rss') || head.includes('<rss');

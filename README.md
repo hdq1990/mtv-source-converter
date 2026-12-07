@@ -9,6 +9,7 @@
 - 🩺 **死源剔除** — 每次抓取顺手探测一批源的 API，连续硬失败（4xx / 返回 RSS 而非苹果 CMS JSON）就自动从输出里剔掉
 - 🔄 **自动转换** — 苹果 CMS V10 接口直接转换为 MoonTVPlus `api_site` 格式
 - 📡 **双版本订阅** — 提供全部站点和屏蔽成人版两个订阅地址
+- 🚫 **成人内容隔离** — 名称/域名关键词 + 探测时按真实片单判定（分类与片名加权），屏蔽版不会漏掉「名字正常、内容是硬色情」的源
 - 🐳 **Docker 运行** — Python 标准库实现，镜像仅 ~50MB
 - ⚡ **Cloudflare Workers** — TypeScript 实现，**免费套餐即可部署**，KV + Cron，无需服务器
 - 📊 **状态页面** — 内置 Web 面板查看站点数、数据源贡献、探测状态、抓取次数
@@ -103,13 +104,13 @@ python main.py --once
 | 端点 | 说明 |
 |------|------|
 | `GET /config.json` | **全部站点订阅** — 单源 73 站，配了 `EXTRA_SOURCES` 后合并去重（示例：101 站），Base58 编码 |
-| `GET /config-safe.json` | **屏蔽成人版订阅** — 过滤成人内容，Base58 编码 |
+| `GET /config-safe.json` | **屏蔽成人版订阅** — 过滤成人内容（单源 47 站），Base58 编码 |
 | `GET /config.txt` | TVBox 风格 TXT（全部站点） |
 | `GET /config-safe.txt` | TVBox 风格 TXT（屏蔽成人版） |
 | `GET /` | Web 状态面板 |
-| `GET /health` | 健康检查（`status`: `ok` / `starting` / `stale`，含每个源的贡献数） |
-| `GET /stats` | 统计信息 + 全部源列表 + 探测摘要 |
-| `GET /sources` | 每个源的探测结果明细（`alive` / `flaky` / `unreachable` / `dead`） |
+| `GET /health` | 健康检查（`status`: `ok` / `starting` / `stale`，含每个源的贡献数与 `adult_sources`） |
+| `GET /stats` | 统计信息 + 全部源列表 + 探测摘要（含 `adult_count`） |
+| `GET /sources` | 每个源的探测结果明细（`alive` / `flaky` / `unreachable` / `dead`，含 `adult` / `adult_hits`） |
 | `POST /refresh` | 手动触发抓取（仅 Workers 版，需 `ADMIN_TOKEN`） |
 | `POST /probe` | 手动探测一批源（仅 Workers 版，需 `ADMIN_TOKEN`） |
 
@@ -127,11 +128,22 @@ python main.py --once
 | 版本 | 订阅地址 | 站点数（单源 / 多源合并） | 适用场景 |
 |------|---------|--------|---------|
 | 📦 全部站点 | `<BASE_URL>/config.json` | 73 / 101 | 完整资源覆盖 |
-| 🛡️ 屏蔽成人版 | `<BASE_URL>/config-safe.json` | 58 / 85 | 家庭/公开场景 |
+| 🛡️ 屏蔽成人版 | `<BASE_URL>/config-safe.json` | 47 / 视配置 | 家庭/公开场景 |
 
 `<BASE_URL>` 在 Workers 版是你的自定义域名（`*.workers.dev` 国内不通），在 Docker/Python 版是 `http://<服务器IP>:8080`。
 
-屏蔽版会过滤名称或域名中包含成人关键词的采集站（湿乐园、番号、麻豆、黑料、色猫等）。
+### 🚫 成人内容隔离
+
+屏蔽版会排除两类源：
+
+1. **名称/域名命中关键词** — 湿乐园、番号、麻豆、黑料、色猫等；以及 `155api`、`aosikazy`、`xiaojizy` 这类名字完全像正常影视站、实际片单是硬色情的域名（`ADULT_NAME_KEYWORDS` / `ADULT_DOMAIN_KEYWORDS`）
+2. **内容级判定** — 探测可用性时本来就把 `?ac=detail&pg=1` 的片单拉回来了，顺手解析前 40 条的分类名和片名：分类命中 ≥2 个强词、或 1 个强词 + ≥2 个片名强词、或片名命中 ≥4 个强词，就判定为成人站
+
+判定结果持久化在探测状态里（`adult` / `adult_hits`），**只增不减**——成人站某次返回空列表不会把自己洗白，否则家庭版会意外漏内容。命中词会出现在 `/sources` 的 `adult_hits` 里，方便人工复核。
+
+强弱词分档是为了不误杀正常站：`伦理片`（老电影分类）、`主播`、`丝袜美腿` 这类弱词单独出现不算；《裸婚时代》《骚动》《操盘》这种正经剧名也不会因为单字命中被误判。
+
+已知局限：只看第一页前 40 条，首屏全是正常影视、后面才夹带成人内容的站识别不到；纯图片/视频站（不返回苹果 CMS JSON）走不到这一步，仍要靠域名黑名单兜底。
 
 ### 多源合并与死源剔除
 

@@ -37,6 +37,11 @@ export interface Meta {
   safe_count: number;
   /** 被可用性探测剔除掉的源数量 */
   filtered_count: number;
+  /**
+   * 合并后按内容判定为成人源、只进「全部版」不进「屏蔽版」的站点数。
+   * 可选：老 KV 快照里没有这个字段，读的时候按 0 处理。
+   */
+  adult_count?: number;
   /** 每个上游贡献了多少站、去重后留下多少 */
   source_stats: Record<string, { fetched: number; kept: number }>;
   fetch_count: number;
@@ -53,6 +58,7 @@ export const EMPTY_META: Meta = {
   site_count: 0,
   safe_count: 0,
   filtered_count: 0,
+  adult_count: 0,
   source_stats: {},
   fetch_count: 0,
   error_count: 0,
@@ -164,6 +170,9 @@ export interface ProbeEntry {
   fails: number;
   /** 软证据失败次数（超时 / 连接失败 / 5xx），只用于展示，不参与剔除 */
   soft: number;
+  /** 按真实片单判定为成人站——屏蔽版据此排除，比域名黑名单可靠 */
+  adult: boolean;
+  adult_hits: string[];
   code: string;
   detail: string;
   ms: number;

@@ -101,6 +101,16 @@ def do_fetch_and_convert(store: ConfigStore):
     if filtered:
         print(f"  已剔除 {filtered} 个探测判定为不可用的源")
 
+    # 把「内容级」成人判定合并进站点对象，后面 should_filter_adult 会一并识别。
+    # 这是屏蔽版能挡住 155api / aosikazy 这类「名字正常、内容是硬色情」的源的关键。
+    usable = [
+        {**s, "adult": s.get("adult") is True or store.probe_adult(s.get("domain", ""))}
+        for s in usable
+    ]
+    adult_count = sum(1 for s in usable if s.get("adult") is True)
+    if adult_count:
+        print(f"  识别出 {adult_count} 个成人源，仅从全部版输出，屏蔽版已排除")
+
     config_full = convert_to_moontvplus(usable, cache_time=CACHE_TIME, filter_adult=False)
     config_safe = convert_to_moontvplus(usable, cache_time=CACHE_TIME, filter_adult=True)
     tvbox_full = convert_to_tvbox(usable, filter_adult=False)
@@ -112,6 +122,7 @@ def do_fetch_and_convert(store: ConfigStore):
         duration_ms=duration_ms,
         source_stats=source_summary(groups, merged),
         filtered_count=filtered,
+        adult_count=adult_count,
     )
 
     meta = store.get_meta()

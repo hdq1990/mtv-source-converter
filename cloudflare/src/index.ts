@@ -220,6 +220,8 @@ export interface RefreshResult {
   safeCount: number;
   /** 被探测结果剔除掉的源数量 */
   filteredCount: number;
+  /** 合并后按内容判定为成人源的站点数 */
+  adultCount: number;
   /** 每个上游贡献了多少站、去重后留下多少 */
   sources: Record<string, { fetched: number; kept: number }>;
   probe?: ProbeReport;
@@ -284,7 +286,7 @@ export async function refresh(
     // 只写错误信息，保留下次成功时的数据继续对外服务
     await writeError(env.CONFIG, `[${trigger}] ${error}`);
     return {
-      ok: false, siteCount: 0, safeCount: 0, filteredCount: 0, sources: {},
+      ok: false, siteCount: 0, safeCount: 0, filteredCount: 0, adultCount: 0, sources: {},
       error, attempts: main.res.attempts, elapsedMs: main.res.elapsedMs,
     };
   }
@@ -307,10 +309,19 @@ export async function refresh(
     : merged;
   const filteredCount = merged.length - usable.length;
 
-  const configFull = convertToMoonTVPlus(usable, cacheTime, false);
-  const configSafe = convertToMoonTVPlus(usable, cacheTime, true);
-  const tvboxFull = convertToTvbox(usable, false);
-  const tvboxSafe = convertToTvbox(usable, true);
+  // 把「内容级」成人判定合并进站点对象，后面 isAdultSite 会一并识别。
+  // 这是屏蔽版能挡住 155api / aosikazy 这类「名字正常、内容是硬色情」的源的关键：
+  // 光靠名称和域名关键词永远追不上新站。
+  const withAdult: SourcedSite[] = usable.map((s) => ({
+    ...s,
+    adult: s.adult === true || probeState.entries[s.domain]?.adult === true,
+  }));
+  const adultCount = withAdult.filter((s) => s.adult === true).length;
+
+  const configFull = convertToMoonTVPlus(withAdult, cacheTime, false);
+  const configSafe = convertToMoonTVPlus(withAdult, cacheTime, true);
+  const tvboxFull = convertToTvbox(withAdult, false);
+  const tvboxSafe = convertToTvbox(withAdult, true);
 
   // Base58 编码是这里最贵的一步（约 14 ms/份）。Cron 第一跳只编「全部版」，
   // 第二跳才补「屏蔽版」；冷启动只编被请求的那一份；TVBox 路径一份都不编。
@@ -327,6 +338,7 @@ export async function refresh(
       site_count: Object.keys(configFull.api_site).length,
       safe_count: Object.keys(configSafe.api_site).length,
       filtered_count: filteredCount,
+      adult_count: adultCount,
       source_stats: sourceSummary(groups, merged),
       last_duration_ms: Date.now() - started,
       last_attempts: main.res.attempts,
@@ -349,6 +361,7 @@ export async function refresh(
     siteCount: Object.keys(configFull.api_site).length,
     safeCount: Object.keys(configSafe.api_site).length,
     filteredCount,
+    adultCount,
     sources: sourceSummary(groups, merged),
     probe,
     attempts: main.res.attempts,
@@ -393,10 +406,17 @@ async function runProbeBatch(env: Env, sites: SourcedSite[], state: ProbeState):
     const prev = entries[domain];
     const hard = !r.ok && r.weight === 'hard';
     const soft = !r.ok && r.weight === 'soft';
+    // 成人标记只增不减：只要任何一次探测看到成人特征的片单就一直记住。
+    // 反过来（成人站某次返回空列表就洗白）会让家庭版意外漏出内容。
+    const adult = prev?.adult === true || r.adult === true;
+    const adultHits =
+      r.adultHits && r.adultHits.length > 0 ? r.adultHits : (prev?.adult_hits ?? []);
     entries[domain] = {
       ok: r.ok,
       fails: r.ok ? 0 : (prev?.fails ?? 0) + (hard ? 1 : 0),
       soft: r.ok ? 0 : (prev?.soft ?? 0) + (soft ? 1 : 0),
+      adult,
+      adult_hits: adultHits.slice(0, 8),
       code: r.code,
       detail: r.detail.slice(0, 120),
       ms: r.ms,
@@ -446,6 +466,7 @@ async function manualRefresh(req: Request, env: Env): Promise<{ body: Record<str
       site_count: result.siteCount,
       safe_count: result.safeCount,
       filtered_count: result.filteredCount,
+      adult_count: result.adultCount,
       sources: result.sources,
       probe: result.probe ?? null,
       attempts: result.attempts,
@@ -506,6 +527,8 @@ async function sourcesReport(env: Env): Promise<Record<string, unknown>> {
       state: !e ? 'untested' : e.ok ? 'alive' : e.fails >= threshold ? 'dead' : e.code === 'network' || e.code === 'timeout' ? 'unreachable' : 'flaky',
       fails: e?.fails ?? 0,
       soft: e?.soft ?? 0,
+      adult: e?.adult === true,
+      adult_hits: e?.adult_hits ?? [],
       code: e?.code ?? null,
       detail: e?.detail ?? null,
       last_ms: e?.ms ?? null,
@@ -523,6 +546,7 @@ async function sourcesReport(env: Env): Promise<Record<string, unknown>> {
     extra_sources: buildSources(env).slice(1).map((s) => s.url),
     source_stats: meta.source_stats,
     filtered_from_output: meta.filtered_count,
+    adult_sources: rows.filter((r) => r.adult).length,
     counts,
     sites: rows,
   };
@@ -545,6 +569,7 @@ async function health(env: Env): Promise<Record<string, unknown>> {
     sites: meta.site_count,
     safe_sites: meta.safe_count,
     filtered: meta.filtered_count,
+    adult_sources: meta.adult_count ?? 0,
     sources: meta.source_stats,
     last_updated: meta.last_updated || null,
     age_seconds: ageSeconds,
@@ -663,6 +688,7 @@ footer{color:#9ca3af;font-size:.75rem;text-align:center;margin:1.5rem 0}
 <span>全部站点</span><b>${meta.site_count}</b>
 <span>屏蔽版</span><b>${meta.safe_count}</b>
 <span>探测剔除</span><b>${meta.filtered_count} 个死源</b>
+<span>内容级成人源</span><b>${meta.adult_count ?? 0} 个（不进屏蔽版）</b>
 <span>抓取成功</span><b>${meta.fetch_count} 次</b>
 <span>抓取失败</span><b>${meta.error_count} 次</b>
 <span>最后更新</span><b>${meta.last_updated ? esc(formatTime(meta.last_updated)) : '尚未抓取'}</b>
