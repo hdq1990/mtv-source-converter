@@ -323,9 +323,11 @@ export async function refresh(
   const tvboxFull = convertToTvbox(withAdult, false);
   const tvboxSafe = convertToTvbox(withAdult, true);
 
-  // Base58 编码是这里最贵的一步（约 14 ms/份）。Cron 第一跳只编「全部版」，
-  // 第二跳才补「屏蔽版」；冷启动只编被请求的那一份；TVBox 路径一份都不编。
+  // Base58 编码是这里最贵的一步（约 14 ms/份）。Cron（scheduled）目前一次编两份，
+  // 冷启动只编被请求的那一份；TVBox 路径一份都不编。
   // 没算的那份传 undefined，让 writeSnapshot 跳过写入，保留 KV 里的旧值。
+  // 注：早先的注释说「Cron 第一跳只编全部版、第二跳补屏蔽版」，现在 scheduled
+  // 传的是 'both'，两份都编（约 28 ms）；真机上 free 套餐吃紧时再改回分跳。
   const configFullB58 =
     encode === 'both' || encode === 'full' ? base58Encode(JSON.stringify(configFull)) : undefined;
   const configSafeB58 =
