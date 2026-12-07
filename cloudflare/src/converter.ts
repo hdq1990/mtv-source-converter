@@ -42,6 +42,9 @@ export const ADULT_DOMAIN_KEYWORDS = [
   // （依据是实际拉取 ?ac=detail&pg=1 返回的分类与片名，见 README「成人内容隔离」）
   '155api', 'aosikazy', 'xiaojizy', 'slapibf', 'apiyutu', 'bhziyuan',
   'vnzyz', 'douapi', 'ddapi', 'jipinvip', 'ckzy', 'xingba222',
+  // 2026-12-07 全量复核补入：首屏就是硬色情，但探测偶发返回错误页/空列表，
+  // 内容判定拿不到证据时靠域名兜底
+  'dadiapi',
 ];
 
 /**
@@ -50,11 +53,16 @@ export const ADULT_DOMAIN_KEYWORDS = [
  * 只看名字/域名永远追不上新站（155api、aosikazy 这些名字完全像正常影视站），
  * 所以探测时顺手看一眼真实片单的分类和标题。
  *
- * 分强弱两档，避免误杀：
+ * 分三档：
+ *   - 决定性词：只有成人站才会拿它当分类名（无码 / 有码 / 禁漫 / 女优），
+ *             命中一个就够，不用再看片名
  *   - 强词：一旦出现在分类名里，基本只有成人站会用
  *   - 弱词：正常影视站也可能有（比如「伦理片」是老电影分类、「主播」是直播分类），
  *          单独出现不算，只用来加权
  */
+export const ADULT_TYPE_DECISIVE = [
+  '无码', '有码', '禁漫', '里番', '女优', 'AV解说', '强奸乱伦', '自拍偷拍',
+];
 export const ADULT_TYPE_STRONG = [
   '无码', '有码', '国产自拍', '自拍偷拍', '主播网红', '美女主播', '女优',
   '熟女', '少妇', '人妻', '嫩模', '巨乳', '美乳', '换脸', '黑料',
@@ -65,9 +73,8 @@ export const ADULT_TYPE_WEAK = ['伦理', '主播', '网红', '丝袜', '美腿'
 /**
  * 片名特征词——只收「正常影视剧不会出现」的词。
  *
- * 故意不收 裸 / 骚 / 操 / 逼 这类单字：《裸婚时代》《骚动》《操盘》都是正经剧名，
- * 收了会把 AI 短剧站（番茄、桃花）误判成成人站。实测这两个站各有一条片名踩中，
- * 但整站是擦边短剧，不该屏蔽。
+ * 故意不收 裸 / 骚 / 操 / 逼 这类单字：《裸婚时代》《骚动》《操盘》都是正经剧名。
+ * 擦边短剧站偶尔有一条片名踩中，靠加权规则（片名命中数不足 4 个）不会被判定成成人站。
  */
 export const ADULT_TITLE_STRONG = [
   '无码', '有码', '自拍', '偷拍', '探花', '外围', '约炮', '援交',
@@ -168,10 +175,15 @@ export function isAdultSite(site: CmsSite): boolean {
  * 按内容特征判断一个源是不是成人站（在探测到片单之后调用）。
  *
  * 判据（宁可放过边界个例，也不要误杀正常影视站）：
+ *   - 分类里命中 >= 1 个决定性词（无码/有码/禁漫/女优…）→ 成人
  *   - 分类里命中 >= 2 个强词            → 成人
  *   - 分类命中 >= 1 个强词 且 片名命中 >= 2 个强词 → 成人
+ *   - 分类命中 >= 1 个弱词 且 片名命中 >= 3 个强词 → 成人
  *   - 片名命中 >= 4 个强词              → 成人
  * 只用弱词（"伦理片"/"主播"）单独出现不算，很多正常影视站都有这类分类。
+ *
+ * 决定性词是为「禁漫 / 日本无码」这种页面准备的：首屏只挂一两个分类、
+ * 片名还全是日文，按加权规则怎么都凑不够票，但分类本身就足够定罪。
  */
 export function detectAdultContent(
   typeNames: string[],
@@ -180,17 +192,19 @@ export function detectAdultContent(
   const typeText = typeNames.join(' ');
   const titleText = vodNames.join(' ');
 
+  const typeDecisive = ADULT_TYPE_DECISIVE.filter((w) => typeText.includes(w));
   const typeStrong = ADULT_TYPE_STRONG.filter((w) => typeText.includes(w));
   const typeWeak = ADULT_TYPE_WEAK.filter((w) => typeText.includes(w));
   const titleStrong = ADULT_TITLE_STRONG.filter((w) => titleText.includes(w));
 
   const adult =
-    typeStrong.length >= 2
+    typeDecisive.length >= 1
+    || typeStrong.length >= 2
     || (typeStrong.length >= 1 && titleStrong.length >= 2)
     || (typeWeak.length >= 1 && titleStrong.length >= 3)
     || titleStrong.length >= 4;
 
-  return { adult, hits: [...typeStrong, ...titleStrong].slice(0, 8) };
+  return { adult, hits: [...typeDecisive, ...typeStrong, ...titleStrong].slice(0, 8) };
 }
 
 export function convertToMoonTVPlus(sites: CmsSite[], cacheTime: number, filterAdult: boolean): MoonTVConfig {

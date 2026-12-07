@@ -32,11 +32,18 @@ ADULT_DOMAIN_KEYWORDS = [
     # （依据是实际拉取 ?ac=detail&pg=1 返回的分类与片名）
     "155api", "aosikazy", "xiaojizy", "slapibf", "apiyutu", "bhziyuan",
     "vnzyz", "douapi", "ddapi", "jipinvip", "ckzy", "xingba222",
+    # 2026-12-07 全量复核补入：首屏就是硬色情，但探测偶发返回错误页/空列表，
+    # 内容判定拿不到证据时靠域名兜底
+    "dadiapi",
 ]
 
 # 成人内容特征词——用于「内容级」识别（探测时顺手看真实片单）
+#   决定性词：只有成人站才会拿它当分类名，命中一个就够，不用再看片名
 #   强词：一旦出现在分类名里，基本只有成人站会用
 #   弱词：正常影视站也可能有（「伦理片」是老电影分类、「主播」是直播分类），单独不算
+ADULT_TYPE_DECISIVE = [
+    "无码", "有码", "禁漫", "里番", "女优", "AV解说", "强奸乱伦", "自拍偷拍",
+]
 ADULT_TYPE_STRONG = [
     "无码", "有码", "国产自拍", "自拍偷拍", "主播网红", "美女主播", "女优",
     "熟女", "少妇", "人妻", "嫩模", "巨乳", "美乳", "换脸", "黑料",
@@ -58,25 +65,31 @@ def detect_adult_content(type_names, vod_names):
     按内容特征判断一个源是不是成人站（在探测到片单之后调用）。
 
     判据（宁可放过边界个例，也不要误杀正常影视站）：
+      分类命中 >= 1 个决定性词                            → 成人
       分类命中 >= 2 个强词                                → 成人
       分类命中 >= 1 个强词 且 片名命中 >= 2 个强词        → 成人
       分类命中 >= 1 个弱词 且 片名命中 >= 3 个强词        → 成人
       片名命中 >= 4 个强词                                → 成人
+
+    决定性词是为「禁漫 / 日本无码」这类页面准备的：首屏只有一两个分类、
+    片名还全是日文，按加权规则怎么都凑不够票，但分类本身就足够定罪。
     """
     type_text = " ".join(t for t in type_names if t)
     title_text = " ".join(t for t in vod_names if t)
 
+    type_decisive = [w for w in ADULT_TYPE_DECISIVE if w in type_text]
     type_strong = [w for w in ADULT_TYPE_STRONG if w in type_text]
     type_weak = [w for w in ADULT_TYPE_WEAK if w in type_text]
     title_strong = [w for w in ADULT_TITLE_STRONG if w in title_text]
 
     adult = (
-        len(type_strong) >= 2
+        bool(type_decisive)
+        or len(type_strong) >= 2
         or (len(type_strong) >= 1 and len(title_strong) >= 2)
         or (len(type_weak) >= 1 and len(title_strong) >= 3)
         or len(title_strong) >= 4
     )
-    return {"adult": adult, "hits": (type_strong + title_strong)[:8]}
+    return {"adult": adult, "hits": (type_decisive + type_strong + title_strong)[:8]}
 
 
 def site_domain(site):
