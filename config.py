@@ -24,8 +24,9 @@ SOURCE_URL = os.environ.get(
 #   3. Base58 订阅串     第 2 种的 Base58 编码
 EXTRA_SOURCES = _split(os.environ.get("EXTRA_SOURCES", ""))
 
-# 定时抓取的整点（本地时区的小时数，逗号分隔）。默认每天 01:00 和 13:00 各抓一次。
-FETCH_HOURS = [int(h) for h in _split(os.environ.get("FETCH_HOURS", "1,13"))]
+# 定时抓取的整点（本地时区的小时数，逗号分隔）。默认每 6 小时一次（01/07/13/19），
+# 与 Cloudflare Workers 版的 4 条 Cron 对齐。
+FETCH_HOURS = [int(h) for h in _split(os.environ.get("FETCH_HOURS", "1,7,13,19"))]
 
 # 兼容旧配置：设了 FETCH_INTERVAL 就按固定间隔跑，忽略 FETCH_HOURS
 FETCH_INTERVAL = int(os.environ.get("FETCH_INTERVAL", "0") or "0")

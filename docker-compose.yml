@@ -1,6 +1,6 @@
 # MTV Source Converter - Docker Compose
-# 每天 01:00 / 13:00 从多个上游抓采集站清单，合并去重、剔除死源，
-# 转换为 MoonTVPlus 配置，通过 HTTP 提供订阅地址
+# 每天四次（北京 01:00 / 07:00 / 13:00 / 19:00）从多个上游抓采集站清单，
+# 合并去重、剔除死源，转换为 MoonTVPlus 配置，通过 HTTP 提供订阅地址
 
 services:
   mtv-source-converter:
@@ -14,11 +14,10 @@ services:
       SOURCE_URL: https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json
       # 额外数据源，逗号分隔。自动识别三种格式：
       #   裸采集站数组 / MoonTVPlus 明文 JSON / Base58 订阅串
-      # 例（明文最省 CPU）：
-      #   EXTRA_SOURCES: "https://pz.v88.qzz.io?format=0&source=full"
-      EXTRA_SOURCES: ""
-      # 定时抓取的整点（本地时区小时数），默认每天 01:00 和 13:00
-      FETCH_HOURS: "1,13"
+      # 与 Cloudflare Workers 版保持一致（73 站 → 98 站）
+      EXTRA_SOURCES: "https://pz.v88.qzz.io?format=0&source=full"
+      # 定时抓取的整点（本地时区小时数），每 6 小时一次
+      FETCH_HOURS: "1,7,13,19"
       # 旧配置：设成正数则按固定间隔跑（秒），忽略 FETCH_HOURS。0 = 用 FETCH_HOURS
       FETCH_INTERVAL: "0"
       # HTTP 服务端口

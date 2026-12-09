@@ -49,18 +49,21 @@ import {
 /**
  * Cron 排班（UTC，换算成北京时间写在注释里）。
  *
- * 抓取每天两次：北京 13:00 和 次日 01:00
+ * 抓取每天四次，每 6 小时一次：北京 01:00 / 07:00 / 13:00 / 19:00
+ *   北京 07:00 = UTC 23:00（前一天）
  *   北京 13:00 = UTC 05:00
+ *   北京 19:00 = UTC 11:00
  *   北京 01:00 = UTC 17:00（前一天）
- * 用「小时列表」把两个时刻塞进同一个表达式：`0 5,17 * * *`。
+ * 用「小时列表」把一个表达式塞到底：`0 5,11,17,23 * * *`。
  *
  * 为什么只有一个表达式：Cloudflare 免费账号全账号只有 5 个 cron trigger，
  * 这台账号上别的 Worker 已经占了 4 个，本 Worker 只能用 1 个。
- * 代价是两次 Base58 编码都要在同一次调用里做完（约 28 ms CPU），
- * 实测在免费套餐上能过（运行时对「偶发超出」有容错）；真被 kill 的话
- * writeSnapshot 是原子的，KV 保留上一次的好数据，订阅不会中断。
+ * 加密度带来两个好处：探测轮转从 ~2 天缩到 1 天（98 站 / 25 每轮），
+ * 数据最坏也旧 6 小时而不是 12 小时。代价是 Base58 编码（两份约 28 ms CPU）
+ * 从每天 2 次变成 4 次；实测能过，真被 kill 的话 writeSnapshot 是原子的，
+ * KV 保留上一次的好数据，订阅不中断。
  */
-const CRON_REFRESH = ['0 5,17 * * *'];
+const CRON_REFRESH = ['0 5,11,17,23 * * *'];
 
 export interface Env {
   CONFIG: KVNamespace;
@@ -309,12 +312,30 @@ export async function refresh(
     : merged;
   const filteredCount = merged.length - usable.length;
 
+  // ---- 先探测这一批，再发布 ----
+  // 成人标记必须在写配置之前拿到：否则本轮探测到的成人站要等下一轮刷新才生效，
+  // 中间最长有 12 小时会留在屏蔽版里。探测只是增强功能，失败/超时就回退到
+  // 上一轮状态继续发布，绝不让 refresh 整体失败。
+  // 冷启动（KV 全空、用户正在等订阅）不探测：25 个源 × 8 s 超时按并发 5 跑，
+  // 最坏能给首个请求多拖 40 s，宁可先发出去、下一轮 cron 再补标记。
+  let probe: ProbeReport | undefined;
+  let flags = probeState.entries;
+  if (probeEnabled && encode !== 'none' && trigger !== 'cold-start' && merged.length > 0) {
+    try {
+      const probed = await runProbeBatch(env, merged, probeState);
+      probe = probed.report;
+      flags = probed.entries;
+    } catch {
+      // 探测异常：用上一轮的标记发布，订阅不受影响
+    }
+  }
+
   // 把「内容级」成人判定合并进站点对象，后面 isAdultSite 会一并识别。
   // 这是屏蔽版能挡住 155api / aosikazy 这类「名字正常、内容是硬色情」的源的关键：
   // 光靠名称和域名关键词永远追不上新站。
   const withAdult: SourcedSite[] = usable.map((s) => ({
     ...s,
-    adult: s.adult === true || probeState.entries[s.domain]?.adult === true,
+    adult: s.adult === true || flags[s.domain]?.adult === true,
   }));
   const adultCount = withAdult.filter((s) => s.adult === true).length;
 
@@ -348,16 +369,7 @@ export async function refresh(
     },
   );
 
-  // ---- 探测下一批（写完 KV 才做，探测失败不影响发布）----
-  let probe: ProbeReport | undefined;
-  if (probeEnabled && encode !== 'none' && merged.length > 0) {
-    try {
-      probe = await runProbeBatch(env, merged, probeState);
-    } catch {
-      // 探测是增强功能，任何异常都不该让这次刷新算失败
-    }
-  }
-
+  // ---- 探测已在发布前跑完，这里只返回报告 ----
   return {
     ok: true,
     siteCount: Object.keys(configFull.api_site).length,
@@ -377,8 +389,15 @@ export async function refresh(
  * 优先测「从没测过」的（last_at 为空），其次测「最久没测」的，天然实现轮转覆盖。
  * 数量受 Workers「每请求 50 个 subrequest」限制：这里默认 25 个，
  * 加上抓源（1+N）、KV 读写（约 9 次）仍有余量。
+ *
+ * 由 refresh() 在写配置**之前**调用，返回值里的 entries 直接喂给成人过滤，
+ * 这样本轮探测到的成人站当场就进不了屏蔽版，不用等下一轮刷新。
  */
-async function runProbeBatch(env: Env, sites: SourcedSite[], state: ProbeState): Promise<ProbeReport> {
+async function runProbeBatch(
+  env: Env,
+  sites: SourcedSite[],
+  state: ProbeState,
+): Promise<{ report: ProbeReport; entries: ProbeState['entries'] }> {
   const limit = Math.max(1, Math.min(40, Number(env.PROBE_LIMIT ?? 25)));
   const timeoutMs = Math.max(1, Number(env.PROBE_TIMEOUT ?? 8)) * 1000;
 
@@ -436,12 +455,15 @@ async function runProbeBatch(env: Env, sites: SourcedSite[], state: ProbeState):
   const pruned = sites.filter((s) => (entries[s.domain]?.fails ?? 0) >= threshold).length;
 
   return {
-    tested: batch.length,
-    alive,
-    hard_failed: hardFailed,
-    soft_failed: softFailed,
-    never_tested: never,
-    pruned,
+    report: {
+      tested: batch.length,
+      alive,
+      hard_failed: hardFailed,
+      soft_failed: softFailed,
+      never_tested: never,
+      pruned,
+    },
+    entries,
   };
 }
 
@@ -503,7 +525,7 @@ async function manualProbe(req: Request, env: Env): Promise<{ body: Record<strin
   }
 
   const state = await readProbe(env.CONFIG);
-  const report = await runProbeBatch(env, sites, state);
+  const { report } = await runProbeBatch(env, sites, state);
   return {
     status: 200,
     body: { ok: true, total_sites: sites.length, ...report },
