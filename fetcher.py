@@ -36,14 +36,6 @@ class FatalFetchError(Exception):
     """重试也不会自愈的错误（格式不对、空数组、解码失败）"""
 
 
-class EmptySourceError(FatalFetchError):
-    """配置能解析，但里面没有 MoonTV 能用的源（TVBox 全是 spider）"""
-
-
-# TVBox / 影视 APP 常用 UA：有些接口按 UA 分流，浏览器 UA 只拿到 HTML 落地页
-TVBOX_UA = "okhttp/3.12.13"
-
-
 def base58_decode(text):
     """Base58 解码（与 cloudflare/src/base58.ts 的 base58Decode 等价）"""
     s = text.strip()
@@ -66,126 +58,6 @@ def looks_like_base58(text):
     return all(c in _B58_INDEX for c in text)
 
 
-# TVBox 多仓最多展开几层子配置：每层都是一次额外请求，
-# Workers 免费套餐一次调用只有 50 个 subrequest，别在这里吃光。
-TVBOX_WAREHOUSE_LIMIT = 5
-
-
-def _tvbox_sites(data):
-    """从 TVBox / OK影视 / CatVod 配置的 sites 数组里挑出 MoonTV 能用的源
-
-    只看 api 是不是 http(s) 地址：
-      - 苹果 CMS 接口（type 0/1）→ 直接用
-      - spider 源（type 3，api 是 csp_xxx 这种 key）→ 需要 TVBox 的 jar 运行时，MoonTV 用不了，跳过
-      - `?ac=xml` 这种 XML 接口 → MoonTV 只吃 JSON，跳过
-    """
-    sites = []
-    for raw in data.get("sites") or []:
-        if not isinstance(raw, dict):
-            continue
-        api = raw.get("api")
-        if not isinstance(api, str):
-            continue
-        if not api.startswith(("http://", "https://")):
-            continue
-        if raw.get("type") == 3:
-            continue  # spider（jar / drpy），MoonTV 没有运行时
-        path = api.split("?")[0].lower()
-        if path.endswith((".js", ".py", ".jar")):
-            continue  # drpy 的 js/py 蜘蛛，长得像 http 但同样用不了
-        if "ac=xml" in api.lower():
-            continue
-        name = raw.get("name") or raw.get("key") or ""
-        sites.append({"name": str(name), "api": api, "apiType": "json"})
-    return sites
-
-
-def parse_tvbox_warehouse(text):
-    """TVBox 多仓：uvls / storeHouse 两种写法都认
-
-    {"urls":[{"url":"...","name":"..."}]}
-    {"storeHouse":[{"sourceName":"...","sourceUrl":"..."}]}
-    """
-    try:
-        data = _loads_lenient((text or "").strip())
-    except Exception:
-        return []
-    if not isinstance(data, dict):
-        return []
-
-    out = []
-    for key, field in (("urls", "url"), ("storeHouse", "sourceUrl")):
-        items = data.get(key)
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if isinstance(item, str) and item.startswith(("http://", "https://")):
-                out.append(item)
-            elif isinstance(item, dict):
-                u = item.get(field) or item.get("url")
-                if isinstance(u, str) and u.startswith(("http://", "https://")):
-                    out.append(u)
-    return out
-
-
-def sanitize_json(text):
-    """把 TVBox 圈子里常见的「非严格 JSON」清洗成能解析的 JSON
-
-    实测这些配置里混着：BOM、`//` 行注释、`/* */` 块注释、尾逗号。
-    逐字符扫描（跟踪字符串状态），所以 `https://...` 里的斜杠不会被误删。
-    """
-    s = (text or "").lstrip("\ufeff")
-    out = []
-    i, n = 0, len(s)
-    in_str = False
-    esc = False
-    while i < n:
-        c = s[i]
-        if in_str:
-            out.append(c)
-            if esc:
-                esc = False
-            elif c == "\\":
-                esc = True
-            elif c == '"':
-                in_str = False
-            i += 1
-            continue
-        if c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-            continue
-        if c == "/" and i + 1 < n:
-            nxt = s[i + 1]
-            if nxt == "/":
-                j = s.find("\n", i)
-                i = n if j < 0 else j + 1
-                continue
-            if nxt == "*":
-                j = s.find("*/", i + 2)
-                i = n if j < 0 else j + 2
-                continue
-        if c == ",":
-            j = i + 1
-            while j < n and s[j] in " \t\r\n":
-                j += 1
-            if j < n and s[j] in "}]":
-                i += 1
-                continue
-        out.append(c)
-        i += 1
-    return "".join(out).strip()
-
-
-def _loads_lenient(text):
-    """先按严格 JSON 解析，失败再清洗后重试；都不行抛 JSONDecodeError"""
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return json.loads(sanitize_json(text))
-
-
 def parse_source_body(text):
     """把任意格式的响应体解析成采集站列表"""
     trimmed = (text or "").strip()
@@ -194,12 +66,12 @@ def parse_source_body(text):
 
     via = "json"
     try:
-        data = _loads_lenient(trimmed)
+        data = json.loads(trimmed)
     except json.JSONDecodeError:
         if not looks_like_base58(trimmed):
             raise FatalFetchError(f"响应不是合法 JSON（前 80 字符：{trimmed[:80]!r}）")
         try:
-            data = _loads_lenient(base58_decode(trimmed).decode("utf-8"))
+            data = json.loads(base58_decode(trimmed).decode("utf-8"))
             via = "base58"
         except Exception as e:
             raise FatalFetchError(f"Base58 解码失败：{e}") from e
@@ -210,15 +82,6 @@ def parse_source_body(text):
         return data
 
     if isinstance(data, dict):
-        # 形态 3：TVBox / OK影视 / CatVod 配置（sites 数组）
-        if isinstance(data.get("sites"), list):
-            tvbox = _tvbox_sites(data)
-            if not tvbox:
-                raise EmptySourceError(
-                    f"TVBox 配置里没有可用的 JSON 接口（{len(data.get('sites') or [])} 个站全是 spider/XML）"
-                )
-            return tvbox
-
         api_site = data.get("api_site")
         if isinstance(api_site, dict):
             sites = []
@@ -231,63 +94,30 @@ def parse_source_body(text):
                 raise FatalFetchError(f"配置对象里没有可用的 api（via {via}）")
             return sites
         raise FatalFetchError(
-            f"JSON 对象里找不到 api_site / sites（via {via}，顶层键：{list(data)[:5]}）"
+            f"JSON 对象里找不到 api_site（via {via}，顶层键：{list(data)[:5]}）"
         )
 
     raise FatalFetchError(f"期望数组或配置对象，实际得到 {type(data).__name__}")
 
 
-def _http_get(url, timeout, ua):
+def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT):
+    """下载并解析一个上游源，返回 list[dict]"""
     ctx = ssl.create_default_context()
     req = urllib.request.Request(url, headers={
-        "User-Agent": ua,
+        "User-Agent": UA,
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "zh-CN,zh;q=0.9",
     })
+
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         raw = resp.read()
+
     try:
-        return raw.decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        return raw.decode("gbk", errors="replace")
+        text = raw.decode("gbk", errors="replace")
 
-
-def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT, _depth=0):
-    """下载并解析一个上游源，返回 list[dict]
-
-    支持 TVBox 多仓（{"urls":[...]} / {"storeHouse":[...]}）：展开第一层子配置，
-    最多抓 TVBOX_WAREHOUSE_LIMIT 个，单个子配置失败不影响其它。
-    首包不是 JSON（HTML 落地页 / 图片）时换 TVBox 的 okhttp UA 再要一次。
-    """
-    text = _http_get(url, timeout, UA)
-    if not text.lstrip().startswith(("{", "[")):
-        try:
-            alt = _http_get(url, timeout, TVBOX_UA)
-            if alt.lstrip().startswith(("{", "[")):
-                text = alt
-        except Exception:
-            pass
-
-    sub_urls = parse_tvbox_warehouse(text)
-    if sub_urls and _depth == 0:
-        merged, errors = [], []
-        for sub in sub_urls[:TVBOX_WAREHOUSE_LIMIT]:
-            try:
-                merged.extend(fetch_sites(sub, timeout, _depth + 1))
-            except Exception as e:
-                errors.append(f"{sub}: {e}")
-        if merged:
-            print(f"  多仓展开：{len(sub_urls)} 个子配置，合并 {len(merged)} 站"
-                  + (f"，{len(errors)} 个失败" if errors else ""))
-            return merged
-        raise FatalFetchError(f"多仓里的子配置都抓不到（{'; '.join(errors[:2])}）")
-
-    try:
-        return parse_source_body(text)
-    except EmptySourceError as e:
-        # 配置合法、只是没有 MoonTV 能用的源：按「成功但为空」处理
-        print(f"  {e}")
-        return []
+    return parse_source_body(text)
 
 
 def fetch_with_retry(url=SOURCE_URL, timeout=FETCH_TIMEOUT, retries=FETCH_RETRIES):

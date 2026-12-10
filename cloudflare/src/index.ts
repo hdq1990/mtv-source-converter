@@ -28,13 +28,11 @@ import {
   mergeSites,
   siteDomain,
   sourceSummary,
-  type CmsSite,
   type SourceGroup,
   type SourcedSite,
 } from './converter';
 import { fetchSites, probeMany } from './fetcher';
 import {
-  KEYS,
   readConfigB58,
   readConfigJson,
   readMeta,
@@ -70,15 +68,8 @@ const CRON_REFRESH = ['0 5,11,17,23 * * *'];
 export interface Env {
   CONFIG: KVNamespace;
   SOURCE_URL: string;
-  /**
-   * 逗号分隔的额外源，支持裸数组 / MoonTVPlus JSON / Base58 / TVBox(多仓)。
-   * 一个源多个地址写成 `名字=主地址|备用1|备用2`，按顺序回退。
-   */
+  /** 逗号分隔的额外源，支持裸数组 / MoonTVPlus JSON / Base58 订阅串 */
   EXTRA_SOURCES: string;
-  /** 额外源缓存多久重新抓一次（小时，默认 12） */
-  EXTRA_TTL_HOURS?: string;
-  /** 每次刷新最多重抓几个额外源（默认 6，给探诊留 subrequest 预算） */
-  EXTRA_REFRESH_PER_RUN?: string;
   CACHE_TIME: string;
   FETCH_TIMEOUT: string;
   FETCH_RETRIES: string;
@@ -255,56 +246,16 @@ interface ProbeReport {
   pruned: number;
 }
 
-/** 一个上游源：label + 一个或多个地址（按顺序回退） */
-interface SourceSpec {
-  label: string;
-  urls: string[];
+/** 主源 + EXTRA_SOURCES 拼成有序源列表，主源永远排第一（去重时优先保留） */
+function buildSources(env: Env): { label: string; url: string }[] {
+  const list = [{ label: 'main', url: env.SOURCE_URL }];
+  const extras = (env.EXTRA_SOURCES ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^https?:\/\//i.test(s));
+  extras.forEach((url, i) => list.push({ label: `extra${i + 1}`, url }));
+  return list;
 }
-
-/**
- * 主源 + EXTRA_SOURCES 拼成有序源列表，主源永远排第一（去重时优先保留）。
- *
- * EXTRA_SOURCES 每项两种写法：
- *   普通 URL                   → extra1 / extra2 ……
- *   名字=主地址|备用地址1|…    → 用名字做 label，按顺序尝试
- * 注意 URL 自带 `=`/`?`（如 ?format=0&source=full），只有 `=` 左边
- * 不含 `://` 和 `?` 时才当作名字。
- */
-function buildSourceGroups(env: Env): SourceSpec[] {
-  const groups: SourceSpec[] = [{ label: 'main', urls: [env.SOURCE_URL] }];
-  const entries = (env.EXTRA_SOURCES ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  entries.forEach((entry, i) => {
-    const eq = entry.indexOf('=');
-    let label = `extra${i + 1}`;
-    let spec = entry;
-    if (eq > 0) {
-      const maybeLabel = entry.slice(0, eq).trim();
-      if (!/[:/?]/.test(maybeLabel)) {
-        label = maybeLabel;
-        spec = entry.slice(eq + 1);
-      }
-    }
-    const urls = spec.split('|').map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u));
-    if (urls.length > 0) groups.push({ label, urls });
-  });
-  return groups;
-}
-
-/** 额外源缓存：每次只重抓一小批，其余的用缓存，避免打爆 subrequest 预算 */
-interface PoolEntry {
-  sites: CmsSite[];
-  /** 实际抓成功的那个地址 */
-  url: string;
-  fetched_at: string;
-  ok: boolean;
-  error?: string;
-  /** 多地址源下次从第几个地址开始试（失败会往后挪，避免总撞同一批镜像） */
-  next_index?: number;
-}
-type ExtraPool = Record<string, PoolEntry>;
-
-/** 单个额外源每次最多试几个地址（多了会把 subrequest 预算烧在坏镜像上） */
-const EXTRA_URL_ATTEMPTS = 2;
 
 /**
  * 抓取所有源 → 按域名合并去重 → 剔除已知死源 → 转换 → 编码 → 写 KV → 探测下一批。
@@ -322,99 +273,30 @@ export async function refresh(
   const retries = Number(env.FETCH_RETRIES ?? 3);
   const cacheTime = Number(env.CACHE_TIME ?? 7200);
 
-  const specs = buildSourceGroups(env);
-  const mainSpec = specs[0];
-  const extraSpecs = specs.slice(1);
+  const sources = buildSources(env);
 
-  const mainRes = await fetchSites(mainSpec.urls[0], timeoutMs, retries);
-  if (!mainRes.ok || mainRes.sites.length === 0) {
-    const error = mainRes.error ?? (mainRes.ok ? '主源没有可用站点' : 'unknown');
+  const fetched = await Promise.all(
+    sources.map(async (s) => ({
+      label: s.label,
+      url: s.url,
+      res: await fetchSites(s.url, timeoutMs, retries),
+    })),
+  );
+
+  const main = fetched[0];
+  if (!main.res.ok) {
+    const error = main.res.error ?? 'unknown';
     // 只写错误信息，保留下次成功时的数据继续对外服务
     await writeError(env.CONFIG, `[${trigger}] ${error}`);
     return {
       ok: false, siteCount: 0, safeCount: 0, filteredCount: 0, adultCount: 0, sources: {},
-      error, attempts: mainRes.attempts, elapsedMs: mainRes.elapsedMs,
+      error, attempts: main.res.attempts, elapsedMs: main.res.elapsedMs,
     };
   }
 
-  // ---- 额外源：每次只重抓一小批（最旧/没抓过的），其余走 KV 缓存 ----
-  // 30 个订阅地址 × 每次全抓 = 30 次 fetch，加上 25 个探测就超了免费套餐的
-  // 50 subrequest。这里按 TTL 轮转，单个源的多个地址按 主→备 顺序回退，
-  // 每次最多试 EXTRA_URL_ATTEMPTS 个地址（失败下次从断点继续，避免把预算烧在
-  // 一堆同样抓不到的镜像上）。
-  const ttlHours = Math.max(1, Number(env.EXTRA_TTL_HOURS ?? 12));
-  const refillBudget = Math.max(1, Math.min(12, Number(env.EXTRA_REFRESH_PER_RUN ?? 4)));
-  const pool: ExtraPool = (await env.CONFIG.get<ExtraPool>(KEYS.extraPool, 'json')) ?? {};
-
-  const stale = extraSpecs
-    .filter((s) => {
-      const e = pool[s.label];
-      if (!e) return true;
-      if (!e.ok) return true; // 上次失败的下轮就重试
-      const age = Date.now() - Date.parse(e.fetched_at);
-      return !Number.isFinite(age) || age > ttlHours * 3600_000;
-    })
-    .sort((a, b) => {
-      const ta = Date.parse(pool[a.label]?.fetched_at ?? '') || 0;
-      const tb = Date.parse(pool[b.label]?.fetched_at ?? '') || 0;
-      return ta - tb;
-    })
-    .slice(0, refillBudget);
-
-  const nowIso = new Date().toISOString();
-  const retried = await Promise.all(
-    stale.map(async (spec) => {
-      const total = spec.urls.length;
-      const start = (pool[spec.label]?.next_index ?? 0) % total;
-      let lastErr = '所有地址都抓不到';
-      for (let k = 0; k < Math.min(EXTRA_URL_ATTEMPTS, total); k++) {
-        const idx = (start + k) % total;
-        const url = spec.urls[idx];
-        // 额外源只试一次：备用地址本身就是重试，别把 subrequest 花在退避上
-        const r = await fetchSites(url, timeoutMs, 1);
-        if (r.ok) {
-          return {
-            label: spec.label,
-            entry: {
-              sites: r.sites,
-              url,
-              fetched_at: nowIso,
-              ok: true,
-              next_index: idx,
-            },
-          };
-        }
-        lastErr = r.error ?? 'unknown';
-      }
-      return {
-        label: spec.label,
-        entry: {
-          sites: pool[spec.label]?.sites ?? [],
-          url: spec.urls[start],
-          fetched_at: nowIso,
-          ok: false,
-          error: lastErr,
-          next_index: (start + EXTRA_URL_ATTEMPTS) % total,
-        },
-      };
-    }),
-  );
-
-  const nextPool: ExtraPool = {};
-  for (const spec of extraSpecs) {
-    const entry = retried.find((r) => r.label === spec.label)?.entry ?? pool[spec.label];
-    if (entry) nextPool[spec.label] = entry;
-  }
-  if (retried.length > 0) {
-    await env.CONFIG.put(KEYS.extraPool, JSON.stringify(nextPool));
-  }
-
-  const groups: SourceGroup[] = [
-    { label: 'main', sites: mainRes.sites },
-    ...extraSpecs
-      .map((s) => ({ label: s.label, sites: nextPool[s.label]?.sites ?? [] }))
-      .filter((g) => g.sites.length > 0),
-  ];
+  const groups: SourceGroup[] = fetched
+    .filter((f) => f.res.ok && f.res.sites.length > 0)
+    .map((f) => ({ label: f.label, sites: f.res.sites }));
   const merged = mergeSites(groups);
 
   // ---- 用上次探测结果剔除死源 ----
@@ -482,7 +364,7 @@ export async function refresh(
       adult_count: adultCount,
       source_stats: sourceSummary(groups, merged),
       last_duration_ms: Date.now() - started,
-      last_attempts: mainRes.attempts,
+      last_attempts: main.res.attempts,
       source_url: env.SOURCE_URL,
     },
   );
@@ -496,7 +378,7 @@ export async function refresh(
     adultCount,
     sources: sourceSummary(groups, merged),
     probe,
-    attempts: mainRes.attempts,
+    attempts: main.res.attempts,
     elapsedMs: Date.now() - started,
   };
 }
@@ -685,7 +567,7 @@ async function sourcesReport(env: Env): Promise<Record<string, unknown>> {
     probe_updated_at: probe.updated_at || null,
     probe_enabled: String(env.PROBE_ENABLED ?? 'true') !== 'false',
     fail_threshold: threshold,
-    extra_sources: buildSourceGroups(env).slice(1).map((s) => s.urls[0]),
+    extra_sources: buildSources(env).slice(1).map((s) => s.url),
     source_stats: meta.source_stats,
     filtered_from_output: meta.filtered_count,
     adult_sources: rows.filter((r) => r.adult).length,
@@ -776,10 +658,10 @@ async function renderIndex(env: Env): Promise<string> {
   const dead = entries.filter((e) => !e.ok && e.fails >= threshold).length;
   const flaky = entries.filter((e) => !e.ok && e.fails < threshold).length;
 
-  const sources = buildSourceGroups(env);
+  const sources = buildSources(env);
   const sourceRows = Object.entries(meta.source_stats)
     .map(([label, v]) => {
-      const url = sources.find((s) => s.label === label)?.urls[0] ?? '';
+      const url = sources.find((s) => s.label === label)?.url ?? '';
       return `<div class="row"><span class="label">${esc(label)}</span><span class="url">${esc(url || '(未抓到)')}</span><span class="count">${v.kept}/${v.fetched}</span></div>`;
     })
     .join('\n');

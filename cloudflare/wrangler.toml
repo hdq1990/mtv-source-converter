@@ -1,4 +1,4 @@
-﻿name = "mtv-source-converter"
+name = "mtv-source-converter"
 main = "src/index.ts"
 compatibility_date = "2025-01-15"
 compatibility_flags = ["nodejs_compat"]
@@ -29,17 +29,9 @@ preview_id = "9b99300f2b034795ba6c7da378cceff8"
 
 [vars]
 SOURCE_URL = "https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json"
-# 额外源：逗号分隔，支持裸数组 / MoonTVPlus JSON / Base58 / TVBox(OK影视) 配置与多仓。
-# 一个源多个地址写成 `名字=主地址|备用1|备用2`，按顺序回退。
-# 下面按「实测产量」排的 TVBox 订阅：JSON 接口多的排前面，纯 spider 的（饭太硬、
-# 王二小、影视仓、摸鱼、盒子迷、宝盒、新接口、多仓等）转不出 MoonTV 源，没列。
-# 软件小哥哥（http://47.96.82.41:5188）只在 Docker 版里配：Workers 的 fetch
-# 不允许非标准端口，这种地址在边缘永远抓不到。
-EXTRA_SOURCES = "pz=https://pz.v88.qzz.io?format=0&source=full,laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json,dongli=https://0.12yue.de5.net/tvbox/东篱.json,jinyu=https://jijietvbox.lol/jieluntan-jinyu.json,v=https://qist.wyfc.qzz.io/jsm.json,jianpian=https://tv.203511.xyz/0821.json,juwan=https://0.12yue.de5.net/tvbox/聚玩.json|http://xhztv.top/xhz,tinghao=https://0.12yue.de5.net/tvbox/挺好.json,lainisi=https://jijietvbox.lol/jieluntan-cns.json|https://0.12yue.de5.net/tvbox/菜妮丝.json,zhouj=https://0.12yue.de5.net/tvbox/周J.json,junlao=http://home.jundie.top:81/top98.json,feimao=https://0.12yue.de5.net/tvbox/肥猫.json,xiaosa=https://0.12yue.de5.net/tvbox/潇洒.json,nanfeng=https://0.12yue.de5.net/tvbox/南风.json,moliyunbo=https://700sjro44343.vicp.fun/eggp/0211/tv.json,niuer=http://tvbox.王二小放牛娃.top|http://tvbox.xn--4kq62z5rby2qupq9ub.top|http://tv.999888987.xyz/|http://tv.999888123.xyz/|https://9280.kstore.vip/wex.json,fanty=http://www.饭太硬.com/tv|http://www.饭太硬.cc/tv|http://www.饭太硬.net/tv|http://www.饭太硬.art/tv|http://fty.xxooo.cf/tv|http://fty.888484.xyz/tv|http://fty.333232.xyz/tv,cnb=https://cnb.cool/ayrjk/tvbox/-/git/raw/main/api.json,vcloudc=https://gh-proxy.com/https://raw.githubusercontent.com/vcloudc/tvbox/main/tw/api.json"
-# 额外源缓存多久重抓一次、每次刷新重抓几个（剩下的走 KV 缓存，
-# 避免和 25 个探测一起把免费套餐 50 个 subrequest 吃光）
-EXTRA_TTL_HOURS = "12"
-EXTRA_REFRESH_PER_RUN = "5"
+# 逗号分隔的额外源，自动识别三种格式：裸采集站数组 / MoonTVPlus 明文 JSON / Base58 订阅串。
+# 这里用明文 JSON（最省 CPU）；换成自己的源或者 raw base58 直链也能吃。
+EXTRA_SOURCES = "https://pz.v88.qzz.io?format=0&source=full"
 CACHE_TIME = "7200"
 FETCH_TIMEOUT = "30"
 FETCH_RETRIES = "3"
@@ -49,6 +41,3 @@ PROBE_ENABLED = "true"
 PROBE_LIMIT = "25"
 PROBE_TIMEOUT = "8"
 PROBE_FAIL_THRESHOLD = "2"
-
-
-

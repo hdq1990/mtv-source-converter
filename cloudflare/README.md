@@ -251,9 +251,7 @@ CONFIG_SUBSCRIPTION_URL=https://mtv.your-domain.com/config.json
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `SOURCE_URL` | `https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json` | 主上游采集站清单 |
-| `EXTRA_SOURCES` | 空 | 逗号分隔的额外源；一个源多地址写成 `名字=主|备1|备2`，见下面「多源合并」 |
-| `EXTRA_TTL_HOURS` | `12` | 额外源缓存多久算过期、需要重抓 |
-| `EXTRA_REFRESH_PER_RUN` | `6` | 每次 cron 最多重抓几个额外源（其余用 KV 缓存，给探测留 subrequest 预算） |
+| `EXTRA_SOURCES` | 空 | 逗号分隔的额外源，见下面「多源合并」 |
 | `CACHE_TIME` | `7200` | 写入 MoonTVPlus 配置的 `cache_time` |
 | `FETCH_TIMEOUT` | `30` | 抓取超时（秒） |
 | `FETCH_RETRIES` | `3` | 抓取重试次数（指数退避 2s/4s/8s；4xx、格式不对、空数组直接放弃，不浪费退避时间） |
@@ -267,33 +265,19 @@ CONFIG_SUBSCRIPTION_URL=https://mtv.your-domain.com/config.json
 
 ## 多源合并
 
-`EXTRA_SOURCES` 接受逗号分隔的条目，四种格式自动识别：
+`EXTRA_SOURCES` 接受逗号分隔的 URL，三种格式自动识别：
 
 | 格式 | 样子 | 例子 |
 |---|---|---|
 | 裸采集站数组 | `[{"name","api",...}]` | ziyuanzu.com 的清单 |
 | MoonTVPlus 明文 JSON | `{"cache_time":7200,"api_site":{...}}` | `https://pz.v88.qzz.io?format=0&source=full` |
 | Base58 订阅串 | 纯 base58 字符 | `https://raw.githubusercontent.com/hafrey1/LunaTV-config/refs/heads/main/LunaTV-config.txt` |
-| TVBox / OK影视 配置 | `{"sites":[...],"spider":"..."}` | 只取 `api` 是 http(s) 的站，spider（`csp_xxx`）与 `?ac=xml` 跳过 |
-| TVBox 多仓 | `{"urls":[...]}` / `{"storeHouse":[...]}` | 展开第一层，最多 5 个子配置（每个占一次 subrequest） |
-
-条目可以带名字和备用地址，主地址失败自动换下一个：
 
 ```toml
 [vars]
 SOURCE_URL = "https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json"
-EXTRA_SOURCES = "laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json"
-EXTRA_TTL_HOURS = "12"
-EXTRA_REFRESH_PER_RUN = "6"
+EXTRA_SOURCES = "https://pz.v88.qzz.io?format=0&source=full"
 ```
-
-**轮转缓存**：额外源的抓取结果按 label 存在 KV（`extra_pool`）。每次 cron 只重抓
-`EXTRA_REFRESH_PER_RUN` 个最旧/失败的，其余用缓存 —— 订阅地址一多，全量重抓会和
-25 个探测一起撞上免费套餐的 50 subrequest 上限。缓存超过 `EXTRA_TTL_HOURS` 算过期，
-上一轮失败的源下一轮优先重试。
-
-**Workers 的 fetch 只允许标准端口**：像 `http://47.96.82.41:5188/api.json` 这种
-非标准端口在边缘永远抓不到（Python/Docker 版不受限）。这类源只在 Docker 版里配。
 
 合并规则：
 

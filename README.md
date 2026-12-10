@@ -5,7 +5,7 @@
 ## ✨ 功能特性
 
 - ⏰ **每天四次抓取** — 北京时间 01:00 / 07:00 / 13:00 / 19:00（可配），不占带宽也不至于太旧
-- 🔗 **多源合并** — 主源 + 任意多个额外源（裸数组 / MoonTVPlus JSON / Base58 订阅串 / TVBox·OK影视 配置与多仓，全部自动识别），按域名去重
+- 🔗 **多源合并** — 主源 + 任意多个额外源（裸数组 / MoonTVPlus JSON / Base58 订阅串自动识别），按域名去重
 - 🩺 **死源剔除** — 每次抓取顺手探测一批源的 API，连续硬失败（4xx / 返回 RSS 而非苹果 CMS JSON）就自动从输出里剔掉
 - 🔄 **自动转换** — 苹果 CMS V10 接口直接转换为 MoonTVPlus `api_site` 格式
 - 📡 **双版本订阅** — 提供全部站点和屏蔽成人版两个订阅地址
@@ -85,7 +85,7 @@ python main.py --once
 | 变量名 | 默认值 | 说明 |
 |--------|--------|------|
 | `SOURCE_URL` | `https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json` | 主上游采集站清单 |
-| `EXTRA_SOURCES` | 空 | 逗号分隔的额外源，自动识别裸数组 / MoonTVPlus JSON / Base58 订阅串 / TVBox（OK影视）配置与多仓 |
+| `EXTRA_SOURCES` | 空 | 逗号分隔的额外源，自动识别裸数组 / MoonTVPlus JSON / Base58 订阅串 |
 | `FETCH_HOURS` | `1,7,13,19` | 每天抓取的整点（本地时区，Python 版；Workers 用 Cron 表达式） |
 | `FETCH_INTERVAL` | `0` | 设成正数则按固定间隔跑（秒），覆盖 `FETCH_HOURS`（Python 版） |
 | `HTTP_PORT` | `8080` | HTTP 服务监听端口（仅 Python 版） |
@@ -158,33 +158,6 @@ python main.py --once
 - **软证据**（超时、连接失败、5xx、错误页 HTML）→ 只记录，<u>永不剔除</u>
 
 这样能避免「探测端自己网络不通」把好源成片误杀。详见 [cloudflare/README.md](cloudflare/README.md)。
-
-上游支持四种格式，`EXTRA_SOURCES` 里可以直接填 TVBox / OK影视 的订阅地址：
-
-| 格式 | 样子 | 说明 |
-|---|---|---|
-| 裸采集站数组 | `[{"name","api",...}]` | ziyuanzu.com 的清单 |
-| MoonTVPlus 明文 JSON | `{"cache_time":7200,"api_site":{...}}` | 本项目的输出 |
-| Base58 订阅串 | 纯 base58 字符 | MoonTVPlus 订阅地址的内容 |
-| TVBox / OK影视 配置 | `{"sites":[{...}],"spider":"..."}` | 只取 `api` 是 http(s) 的站；spider 源（`csp_xxx`）和 `?ac=xml` 的 XML 接口跳过 |
-| TVBox 多仓 | `{"urls":[...]}` / `{"storeHouse":[...]}` | 展开第一层，最多 5 个子配置，单个失败不影响其它 |
-
-TVBox 圈子的配置经常不是严格 JSON（BOM、`//` 注释、`/* */`、尾逗号），解析前会自动清洗，所以 `老刘备`、`聚玩` 这类带注释的配置也能直接吃。
-
-### 一个源多个地址 + 轮转缓存
-
-同一个订阅给了一堆镜像地址时，写成「名字=主地址|备用1|备用2」，主地址挂了自动换下一个：
-
-```toml
-EXTRA_SOURCES = "laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json"
-```
-
-- 地址顺序按**实测延迟**排的（快的在前），后面的当备用
-- Workers 版把每个源的抓取结果缓存在 KV（`extra_pool`），每次 cron 只重抓 `EXTRA_REFRESH_PER_RUN`（默认 6）个最旧的，其余用缓存 —— 否则 17 个订阅 + 25 个探测必然超 50 subrequest
-- 缓存 `EXTRA_TTL_HOURS`（默认 12）小时算过期；上次失败的源下一轮优先重试
-- Python 版没有 subrequest 限制，每次全量抓
-
-多仓展开的 5 个上限也是给 Workers 留余量：一次 cron 里已经有抓源、探测和若干 KV 读写，免费套餐单次只有 50 个 subrequest。
 
 ## 🔗 与 MoonTVPlus 配合使用
 

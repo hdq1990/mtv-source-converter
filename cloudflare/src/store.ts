@@ -30,8 +30,6 @@ export const KEYS = {
   tvboxSafe: 'tvbox_safe',
   meta: 'meta',
   probe: 'probe',
-  /** 额外源（TVBox 订阅等）的抓取缓存，按 label 存，按 TTL 轮转刷新 */
-  extraPool: 'extra_pool',
 } as const;
 
 export interface Meta {

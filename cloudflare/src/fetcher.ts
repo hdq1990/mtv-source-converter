@@ -24,136 +24,8 @@ export interface FetchResult {
 /** 区分「值得重试」和「重试也没用」 */
 class FatalFetchError extends Error {}
 
-/** 配置能解析，但里面没有 MoonTV 能用的源（比如 TVBox 全是 spider） */
-class EmptySourceError extends FatalFetchError {}
-
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-
-/**
- * TVBox / 影视 APP 常用 UA。
- * 有些接口按 UA 分流：浏览器 UA 拿到 HTML 落地页（甚至一张图片），
- * okhttp 才返回真正的配置。首包不是 JSON 时会用它再要一次。
- */
-const TVBOX_UA = 'okhttp/3.12.13';
-
-/** TVBox 多仓最多展开几个子配置（每层都是一次 subrequest，别吃光 50 的配额） */
-const TVBOX_WAREHOUSE_LIMIT = 5;
-
-/**
- * 把 TVBox 圈子里常见的「非严格 JSON」清洗成能解析的 JSON。
- *
- * 实测这些配置里混着 BOM、`//` 行注释、`/* *\/` 块注释、尾逗号。
- * 逐字符扫描并跟踪字符串状态，所以 `https://...` 里的斜杠不会被误删。
- */
-export function sanitizeJson(text: string): string {
-  const s = text.replace(/^\uFEFF/, '');
-  const out: string[] = [];
-  let inStr = false;
-  let esc = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (inStr) {
-      out.push(c);
-      if (esc) esc = false;
-      else if (c === '\\') esc = true;
-      else if (c === '"') inStr = false;
-      continue;
-    }
-    if (c === '"') {
-      inStr = true;
-      out.push(c);
-      continue;
-    }
-    if (c === '/' && i + 1 < s.length) {
-      const nxt = s[i + 1];
-      if (nxt === '/') {
-        const j = s.indexOf('\n', i);
-        i = j < 0 ? s.length : j;
-        continue;
-      }
-      if (nxt === '*') {
-        const j = s.indexOf('*/', i + 2);
-        i = j < 0 ? s.length : j + 1;
-        continue;
-      }
-    }
-    if (c === ',') {
-      let j = i + 1;
-      while (j < s.length && ' \t\r\n'.includes(s[j])) j++;
-      if (j < s.length && (s[j] === '}' || s[j] === ']')) continue;
-    }
-    out.push(c);
-  }
-  return out.join('').trim();
-}
-
-/** 先按严格 JSON 解析，失败再清洗后重试 */
-function parseJsonLenient(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return JSON.parse(sanitizeJson(text));
-  }
-}
-
-/**
- * TVBox / OK影视 / CatVod 配置里的 sites → MoonTV 能用的源。
- *
- * 只看 api 是不是 http(s) 地址：
- *   - 苹果 CMS 接口（type 0/1）→ 直接用
- *   - spider 源（type 3，api 是 csp_xxx 这种 key）→ 需要 TVBox 的 jar 运行时，跳过
- *   - `?ac=xml` 的 XML 接口 → MoonTV 只吃 JSON，跳过
- */
-export function parseTvboxSites(data: Record<string, unknown>): CmsSite[] {
-  const raw = data.sites;
-  if (!Array.isArray(raw)) return [];
-  const sites: CmsSite[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as { api?: unknown; name?: unknown; key?: unknown; type?: unknown };
-    const api = rec.api;
-    if (typeof api !== 'string' || !/^https?:\/\//i.test(api)) continue;
-    if (rec.type === 3) continue; // spider（jar / drpy），MoonTV 没有运行时
-    const path = api.split('?')[0].toLowerCase();
-    if (path.endsWith('.js') || path.endsWith('.py') || path.endsWith('.jar')) continue;
-    if (api.toLowerCase().includes('ac=xml')) continue;
-    const name =
-      typeof rec.name === 'string' && rec.name
-        ? rec.name
-        : typeof rec.key === 'string'
-          ? rec.key
-          : '';
-    sites.push({ name, api, apiType: 'json' });
-  }
-  return sites;
-}
-
-/** TVBox 多仓：urls / storeHouse 两种写法都认（后者是影视仓的写法） */
-export function parseTvboxWarehouse(text: string): string[] {
-  let data: unknown;
-  try {
-    data = parseJsonLenient(text.trim());
-  } catch {
-    return [];
-  }
-  if (!data || typeof data !== 'object') return [];
-  const rec = data as { urls?: unknown; storeHouse?: unknown };
-  const out: string[] = [];
-  const take = (items: unknown, field: string): void => {
-    if (!Array.isArray(items)) return;
-    for (const item of items) {
-      if (typeof item === 'string' && /^https?:\/\//i.test(item)) out.push(item);
-      else if (item && typeof item === 'object') {
-        const u = (item as Record<string, unknown>)[field] ?? (item as Record<string, unknown>).url;
-        if (typeof u === 'string' && /^https?:\/\//i.test(u)) out.push(u);
-      }
-    }
-  };
-  take(rec.urls, 'url');
-  take(rec.storeHouse, 'sourceUrl');
-  return out;
-}
 
 /** 看起来像 base58 订阅串（纯字母数字、没有 JSON 结构字符） */
 function looksLikeBase58(text: string): boolean {
@@ -169,7 +41,7 @@ export function parseSourceBody(text: string): CmsSite[] {
   let data: unknown;
   let via: string;
   try {
-    data = parseJsonLenient(trimmed);
+    data = JSON.parse(trimmed);
     via = 'json';
   } catch {
     if (!looksLikeBase58(trimmed)) {
@@ -178,7 +50,7 @@ export function parseSourceBody(text: string): CmsSite[] {
     // Base58 订阅：解出来的还是 JSON
     try {
       const decoded = new TextDecoder().decode(base58Decode(trimmed));
-      data = parseJsonLenient(decoded);
+      data = JSON.parse(decoded);
       via = 'base58';
     } catch (err) {
       throw new FatalFetchError(`Base58 解码失败：${err instanceof Error ? err.message : String(err)}`);
@@ -189,20 +61,6 @@ export function parseSourceBody(text: string): CmsSite[] {
   if (Array.isArray(data)) {
     if (data.length === 0) throw new FatalFetchError('上游返回空数组');
     return data as CmsSite[];
-  }
-
-  // 形态 3：TVBox / OK影视 / CatVod 配置（sites 数组）
-  if (data && typeof data === 'object') {
-    const rec = data as { sites?: unknown };
-    if (Array.isArray(rec.sites)) {
-      const tvbox = parseTvboxSites(rec as Record<string, unknown>);
-      if (tvbox.length === 0) {
-        throw new EmptySourceError(
-          `TVBox 配置里没有可用的 JSON 接口（${rec.sites.length} 个站全是 spider/XML）`,
-        );
-      }
-      return tvbox;
-    }
   }
 
   // 形态 2：MoonTVPlus / LunaTV 配置对象
@@ -216,7 +74,7 @@ export function parseSourceBody(text: string): CmsSite[] {
       if (sites.length === 0) throw new FatalFetchError(`配置对象里没有可用的 api（via ${via}）`);
       return sites;
     }
-    throw new FatalFetchError(`JSON 对象里找不到 api_site / sites（via ${via}，顶层键：${Object.keys(data as object).slice(0, 5).join(',')}）`);
+    throw new FatalFetchError(`JSON 对象里找不到 api_site（via ${via}，顶层键：${Object.keys(data as object).slice(0, 5).join(',')}）`);
   }
 
   throw new FatalFetchError(`期望数组或配置对象，实际得到 ${typeof data}`);
@@ -226,7 +84,6 @@ export async function fetchSites(
   sourceUrl: string,
   timeoutMs: number,
   retries: number,
-  depth = 0,
 ): Promise<FetchResult> {
   const started = Date.now();
   const maxAttempts = Math.max(1, retries);
@@ -249,26 +106,24 @@ export async function fetchSites(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     attempts = attempt;
     try {
-      const doFetch = async (ua: string): Promise<Response> => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          return await fetch(sourceUrl, {
-            signal: controller.signal,
-            headers: {
-              'User-Agent': ua,
-              Accept: 'application/json, text/plain, */*',
-              'Accept-Language': 'zh-CN,zh;q=0.9',
-            },
-            // 绕过 Cloudflare 的响应缓存，回源拿最新清单
-            cf: { cacheTtl: -1, cacheEverything: false },
-          } as RequestInit);
-        } finally {
-          clearTimeout(timer);
-        }
-      };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let resp: Response;
+      try {
+        resp = await fetch(sourceUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': UA,
+            Accept: 'application/json, text/plain, */*',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+          },
+          // 绕过 Cloudflare 的响应缓存，回源拿最新清单
+          cf: { cacheTtl: -1, cacheEverything: false },
+        } as RequestInit);
+      } finally {
+        clearTimeout(timer);
+      }
 
-      let resp = await doFetch(UA);
       if (!resp.ok) {
         // 4xx 基本是配置或上游路由问题，重试意义不大；5xx 和限流才重试
         const retryable = resp.status >= 500 || resp.status === 429;
@@ -279,45 +134,9 @@ export async function fetchSites(
         throw new Error(msg);
       }
 
-      let text = await resp.text();
-      // 首包不是 JSON（HTML 落地页 / 图片）：换 TVBox 的 okhttp UA 再要一次
-      if (!/^\s*[{[]/.test(text)) {
-        const alt = await doFetch(TVBOX_UA);
-        if (alt.ok) {
-          const altText = await alt.text();
-          if (/^\s*[{[]/.test(altText)) text = altText;
-        } else if (alt.body) {
-          await alt.body.cancel().catch(() => {});
-        }
-      }
-
-      // TVBox 多仓（{"urls":[...]}）：展开第一层子配置再合并；
-      // 只在顶层展开，避免仓库套仓库把 subrequest 打爆
-      if (depth === 0) {
-        const warehouse = parseTvboxWarehouse(text);
-        if (warehouse.length > 0) {
-          const merged: CmsSite[] = [];
-          const errors: string[] = [];
-          for (const sub of warehouse.slice(0, TVBOX_WAREHOUSE_LIMIT)) {
-            const r = await fetchSites(sub, timeoutMs, retries, depth + 1);
-            if (r.ok) merged.push(...r.sites);
-            else errors.push(`${sub}: ${r.error ?? 'unknown'}`);
-          }
-          if (merged.length > 0) {
-            return { ok: true, sites: merged, attempts: attempt, elapsedMs: Date.now() - started };
-          }
-          throw new FatalFetchError(`多仓里的子配置都抓不到（${errors.slice(0, 2).join('; ')}）`);
-        }
-      }
-
-      const sites = parseSourceBody(text);
+      const sites = parseSourceBody(await resp.text());
       return { ok: true, sites, attempts: attempt, elapsedMs: Date.now() - started };
     } catch (err) {
-      // 配置合法但里面没有 MoonTV 能用的源：算「抓取成功、产出为空」，
-      // 不要当成失败去试备用地址（10 个 TVBox 订阅里 8 个都是这种）
-      if (err instanceof EmptySourceError) {
-        return { ok: true, sites: [], attempts: attempt, elapsedMs: Date.now() - started };
-      }
       lastError = describe(err);
       if (err instanceof FatalFetchError) break;
       if (attempt < maxAttempts) {

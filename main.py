@@ -25,7 +25,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from config import (
-    SOURCE_URL, EXTRA_SOURCE_GROUPS, FETCH_HOURS, FETCH_INTERVAL,
+    SOURCE_URL, EXTRA_SOURCES, FETCH_HOURS, FETCH_INTERVAL,
     HTTP_HOST, HTTP_PORT, CACHE_TIME,
     PROBE_ENABLED, PROBE_LIMIT, PROBE_TIMEOUT, PROBE_CONCURRENCY, PROBE_FAIL_THRESHOLD,
 )
@@ -37,13 +37,10 @@ from server import ConfigStore, SubscriptionServer
 
 
 def build_sources():
-    """主源 + EXTRA_SOURCES 拼成有序列表，主源永远排第一（去重时优先保留）
-
-    返回 [(label, [url, ...])]：一个 label 可以带多个地址，按顺序回退。
-    """
-    sources = [("main", [SOURCE_URL])]
-    for label, urls in EXTRA_SOURCE_GROUPS:
-        sources.append((label, urls))
+    """主源 + EXTRA_SOURCES 拼成有序列表，主源永远排第一（去重时优先保留）"""
+    sources = [("main", SOURCE_URL)]
+    for i, url in enumerate(EXTRA_SOURCES, start=1):
+        sources.append((f"extra{i}", url))
     return sources
 
 
@@ -74,20 +71,12 @@ def do_fetch_and_convert(store: ConfigStore):
     started = time.time()
     sources = build_sources()
     print(f"[{time.strftime('%H:%M:%S')}] 开始抓取 {len(sources)} 个源: "
-          + ", ".join(f"{label}({len(urls)} 个地址)" for label, urls in sources))
+          f"{', '.join(u for _, u in sources)}")
 
     def grab(item):
-        label, urls = item
-        last_err = None
-        for url in urls:
-            # 额外源只试一次：备用地址本身就是重试，别把时间花在退避上
-            sites, err = fetch_with_retry(url) if label == "main" else fetch_with_retry(url, retries=1)
-            if sites:
-                return label, sites, None
-            last_err = err
-            if len(urls) > 1:
-                print(f"  ⚠️ {label} 的主地址失败，换备用: {url}")
-        return label, None, last_err
+        label, url = item
+        sites, err = fetch_with_retry(url)
+        return label, sites, err
 
     with ThreadPoolExecutor(max_workers=len(sources)) as ex:
         gathered = list(ex.map(grab, sources))
