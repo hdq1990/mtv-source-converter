@@ -265,13 +265,15 @@ CONFIG_SUBSCRIPTION_URL=https://mtv.your-domain.com/config.json
 
 ## 多源合并
 
-`EXTRA_SOURCES` 接受逗号分隔的 URL，三种格式自动识别：
+`EXTRA_SOURCES` 接受逗号分隔的 URL，四种格式自动识别：
 
 | 格式 | 样子 | 例子 |
 |---|---|---|
 | 裸采集站数组 | `[{"name","api",...}]` | ziyuanzu.com 的清单 |
 | MoonTVPlus 明文 JSON | `{"cache_time":7200,"api_site":{...}}` | `https://pz.v88.qzz.io?format=0&source=full` |
 | Base58 订阅串 | 纯 base58 字符 | `https://raw.githubusercontent.com/hafrey1/LunaTV-config/refs/heads/main/LunaTV-config.txt` |
+| TVBox / OK影视 配置 | `{"sites":[...],"spider":"..."}` | 只取 `api` 是 http(s) 的站，spider（`csp_xxx`）与 `?ac=xml` 跳过 |
+| TVBox 多仓 | `{"urls":[{"url":"..."}]}` | 展开第一层，最多 5 个子配置（每个占一次 subrequest） |
 
 ```toml
 [vars]

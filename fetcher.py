@@ -58,6 +58,57 @@ def looks_like_base58(text):
     return all(c in _B58_INDEX for c in text)
 
 
+# TVBox 多仓最多展开几层子配置：每层都是一次额外请求，
+# Workers 免费套餐一次调用只有 50 个 subrequest，别在这里吃光。
+TVBOX_WAREHOUSE_LIMIT = 5
+
+
+def _tvbox_sites(data):
+    """从 TVBox / OK影视 / CatVod 配置的 sites 数组里挑出 MoonTV 能用的源
+
+    只看 api 是不是 http(s) 地址：
+      - 苹果 CMS 接口（type 0/1）→ 直接用
+      - spider 源（type 3，api 是 csp_xxx 这种 key）→ 需要 TVBox 的 jar 运行时，MoonTV 用不了，跳过
+      - `?ac=xml` 这种 XML 接口 → MoonTV 只吃 JSON，跳过
+    """
+    sites = []
+    for raw in data.get("sites") or []:
+        if not isinstance(raw, dict):
+            continue
+        api = raw.get("api")
+        if not isinstance(api, str):
+            continue
+        if not api.startswith(("http://", "https://")):
+            continue
+        if "ac=xml" in api.lower():
+            continue
+        name = raw.get("name") or raw.get("key") or ""
+        sites.append({"name": str(name), "api": api, "apiType": "json"})
+    return sites
+
+
+def parse_tvbox_warehouse(text):
+    """TVBox 多仓：{"urls":[{"url":"...","name":"..."}]} → 子配置 URL 列表"""
+    try:
+        data = json.loads((text or "").strip())
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    urls = data.get("urls")
+    if not isinstance(urls, list):
+        return []
+    out = []
+    for item in urls:
+        if isinstance(item, str) and item.startswith(("http://", "https://")):
+            out.append(item)
+        elif isinstance(item, dict):
+            u = item.get("url")
+            if isinstance(u, str) and u.startswith(("http://", "https://")):
+                out.append(u)
+    return out
+
+
 def parse_source_body(text):
     """把任意格式的响应体解析成采集站列表"""
     trimmed = (text or "").strip()
@@ -82,6 +133,11 @@ def parse_source_body(text):
         return data
 
     if isinstance(data, dict):
+        # 形态 3：TVBox / OK影视 / CatVod 配置（sites 数组）
+        tvbox = _tvbox_sites(data)
+        if tvbox:
+            return tvbox
+
         api_site = data.get("api_site")
         if isinstance(api_site, dict):
             sites = []
@@ -94,14 +150,18 @@ def parse_source_body(text):
                 raise FatalFetchError(f"配置对象里没有可用的 api（via {via}）")
             return sites
         raise FatalFetchError(
-            f"JSON 对象里找不到 api_site（via {via}，顶层键：{list(data)[:5]}）"
+            f"JSON 对象里找不到 api_site / sites（via {via}，顶层键：{list(data)[:5]}）"
         )
 
     raise FatalFetchError(f"期望数组或配置对象，实际得到 {type(data).__name__}")
 
 
-def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT):
-    """下载并解析一个上游源，返回 list[dict]"""
+def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT, _depth=0):
+    """下载并解析一个上游源，返回 list[dict]
+
+    支持 TVBox 多仓（{"urls":[...]}）：展开第一层子配置，
+    最多抓 TVBOX_WAREHOUSE_LIMIT 个，单个子配置失败不影响其它。
+    """
     ctx = ssl.create_default_context()
     req = urllib.request.Request(url, headers={
         "User-Agent": UA,
@@ -116,6 +176,20 @@ def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT):
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         text = raw.decode("gbk", errors="replace")
+
+    sub_urls = parse_tvbox_warehouse(text)
+    if sub_urls and _depth == 0:
+        merged, errors = [], []
+        for sub in sub_urls[:TVBOX_WAREHOUSE_LIMIT]:
+            try:
+                merged.extend(fetch_sites(sub, timeout, _depth + 1))
+            except Exception as e:
+                errors.append(f"{sub}: {e}")
+        if merged:
+            print(f"  多仓展开：{len(sub_urls)} 个子配置，合并 {len(merged)} 站"
+                  + (f"，{len(errors)} 个失败" if errors else ""))
+            return merged
+        raise FatalFetchError(f"多仓里的子配置都抓不到（{'; '.join(errors[:2])}）")
 
     return parse_source_body(text)
 

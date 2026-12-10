@@ -27,6 +27,60 @@ class FatalFetchError extends Error {}
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
+/** TVBox 多仓最多展开几个子配置（每层都是一次 subrequest，别吃光 50 的配额） */
+const TVBOX_WAREHOUSE_LIMIT = 5;
+
+/**
+ * TVBox / OK影视 / CatVod 配置里的 sites → MoonTV 能用的源。
+ *
+ * 只看 api 是不是 http(s) 地址：
+ *   - 苹果 CMS 接口（type 0/1）→ 直接用
+ *   - spider 源（type 3，api 是 csp_xxx 这种 key）→ 需要 TVBox 的 jar 运行时，跳过
+ *   - `?ac=xml` 的 XML 接口 → MoonTV 只吃 JSON，跳过
+ */
+export function parseTvboxSites(data: Record<string, unknown>): CmsSite[] {
+  const raw = data.sites;
+  if (!Array.isArray(raw)) return [];
+  const sites: CmsSite[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { api?: unknown; name?: unknown; key?: unknown };
+    const api = rec.api;
+    if (typeof api !== 'string' || !/^https?:\/\//i.test(api)) continue;
+    if (api.toLowerCase().includes('ac=xml')) continue;
+    const name =
+      typeof rec.name === 'string' && rec.name
+        ? rec.name
+        : typeof rec.key === 'string'
+          ? rec.key
+          : '';
+    sites.push({ name, api, apiType: 'json' });
+  }
+  return sites;
+}
+
+/** TVBox 多仓：{"urls":[{"url":"...","name":"..."}]} → 子配置 URL 列表 */
+export function parseTvboxWarehouse(text: string): string[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text.trim());
+  } catch {
+    return [];
+  }
+  if (!data || typeof data !== 'object') return [];
+  const urls = (data as { urls?: unknown }).urls;
+  if (!Array.isArray(urls)) return [];
+  const out: string[] = [];
+  for (const item of urls) {
+    if (typeof item === 'string' && /^https?:\/\//i.test(item)) out.push(item);
+    else if (item && typeof item === 'object') {
+      const u = (item as { url?: unknown }).url;
+      if (typeof u === 'string' && /^https?:\/\//i.test(u)) out.push(u);
+    }
+  }
+  return out;
+}
+
 /** 看起来像 base58 订阅串（纯字母数字、没有 JSON 结构字符） */
 function looksLikeBase58(text: string): boolean {
   if (text.length < 32) return false;
@@ -63,6 +117,12 @@ export function parseSourceBody(text: string): CmsSite[] {
     return data as CmsSite[];
   }
 
+  // 形态 3：TVBox / OK影视 / CatVod 配置（sites 数组）
+  if (data && typeof data === 'object') {
+    const tvbox = parseTvboxSites(data as Record<string, unknown>);
+    if (tvbox.length > 0) return tvbox;
+  }
+
   // 形态 2：MoonTVPlus / LunaTV 配置对象
   if (data && typeof data === 'object') {
     const apiSite = (data as { api_site?: unknown }).api_site;
@@ -74,7 +134,7 @@ export function parseSourceBody(text: string): CmsSite[] {
       if (sites.length === 0) throw new FatalFetchError(`配置对象里没有可用的 api（via ${via}）`);
       return sites;
     }
-    throw new FatalFetchError(`JSON 对象里找不到 api_site（via ${via}，顶层键：${Object.keys(data as object).slice(0, 5).join(',')}）`);
+    throw new FatalFetchError(`JSON 对象里找不到 api_site / sites（via ${via}，顶层键：${Object.keys(data as object).slice(0, 5).join(',')}）`);
   }
 
   throw new FatalFetchError(`期望数组或配置对象，实际得到 ${typeof data}`);
@@ -84,6 +144,7 @@ export async function fetchSites(
   sourceUrl: string,
   timeoutMs: number,
   retries: number,
+  depth = 0,
 ): Promise<FetchResult> {
   const started = Date.now();
   const maxAttempts = Math.max(1, retries);
@@ -134,7 +195,27 @@ export async function fetchSites(
         throw new Error(msg);
       }
 
-      const sites = parseSourceBody(await resp.text());
+      // TVBox 多仓（{"urls":[...]}）：展开第一层子配置再合并；
+      // 只在顶层展开，避免仓库套仓库把 subrequest 打爆
+      const text = await resp.text();
+      if (depth === 0) {
+        const warehouse = parseTvboxWarehouse(text);
+        if (warehouse.length > 0) {
+          const merged: CmsSite[] = [];
+          const errors: string[] = [];
+          for (const sub of warehouse.slice(0, TVBOX_WAREHOUSE_LIMIT)) {
+            const r = await fetchSites(sub, timeoutMs, retries, depth + 1);
+            if (r.ok) merged.push(...r.sites);
+            else errors.push(`${sub}: ${r.error ?? 'unknown'}`);
+          }
+          if (merged.length > 0) {
+            return { ok: true, sites: merged, attempts: attempt, elapsedMs: Date.now() - started };
+          }
+          throw new FatalFetchError(`多仓里的子配置都抓不到（${errors.slice(0, 2).join('; ')}）`);
+        }
+      }
+
+      const sites = parseSourceBody(text);
       return { ok: true, sites, attempts: attempt, elapsedMs: Date.now() - started };
     } catch (err) {
       lastError = describe(err);

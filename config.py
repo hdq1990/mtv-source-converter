@@ -18,10 +18,12 @@ SOURCE_URL = os.environ.get(
     "https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json"
 )
 
-# 额外数据源（逗号分隔）。自动识别三种格式：
+# 额外数据源（逗号分隔）。自动识别以下格式：
 #   1. 裸采集站数组      [{"name","api",...}]
 #   2. MoonTVPlus 明文   {"cache_time":...,"api_site":{...}}
 #   3. Base58 订阅串     第 2 种的 Base58 编码
+#   4. TVBox / OK影视     {"sites":[{"name","api","type",...},...]}（spider / XML 源自动跳过）
+#   5. TVBox 多仓         {"urls":[{"url":...}]}（展开第一层，最多 5 个）
 EXTRA_SOURCES = _split(os.environ.get("EXTRA_SOURCES", ""))
 
 # 定时抓取的整点（本地时区的小时数，逗号分隔）。默认每 6 小时一次（01/07/13/19），
