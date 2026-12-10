@@ -198,6 +198,24 @@ def should_filter_adult(site):
     return False
 
 
+ADULT_MARK = "🔞"
+
+
+def display_name(site):
+    """输出用的站名：成人源统一加 🔞 前缀，让人一眼看出来
+
+    判定依据和屏蔽版完全一致（内容探测 + 名称/域名关键词），
+    所以「全部版里带 🔞 的」正好就是「屏蔽版里没有的」。
+    已经带 🔞 的不重复加。
+    """
+    name = site.get("name") or ""
+    if name.startswith(ADULT_MARK):
+        return name
+    if should_filter_adult(site):
+        return f"{ADULT_MARK}{name}"
+    return name
+
+
 def convert_to_moontvplus(sites, cache_time=CACHE_TIME, filter_adult=False):
     """
     将采集站清单转换为 MoonTVPlus 配置文件格式
@@ -221,7 +239,7 @@ def convert_to_moontvplus(sites, cache_time=CACHE_TIME, filter_adult=False):
 
         # 兼容字段名：api / apiUrl
         api = site.get("api") or site.get("apiUrl") or ""
-        name = site.get("name") or ""
+        name = display_name(site)
 
         entry = {
             "api": api,
@@ -247,7 +265,7 @@ def convert_to_tvbox(sites, filter_adult=False):
         if filter_adult and should_filter_adult(site):
             continue
         api = site.get("api") or site.get("apiUrl") or ""
-        name = site.get("name") or ""
+        name = display_name(site)
         # 与 cloudflare/src/converter.ts 严格对齐：
         # uptime 只有 None 才当空串（0 要保留成 "0"），apiType 空串回退成 json
         uptime = site.get("uptime")

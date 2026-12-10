@@ -210,6 +210,21 @@ export function detectAdultContent(
   return { adult, hits: [...typeDecisive, ...typeStrong, ...titleStrong].slice(0, 8) };
 }
 
+export const ADULT_MARK = '🔞';
+
+/**
+ * 输出用的站名：成人源统一加 🔞 前缀，让人一眼看出来。
+ *
+ * 判定依据和屏蔽版完全一致（内容探测 + 名称/域名关键词），
+ * 所以「全部版里带 🔞 的」正好就是「屏蔽版里没有的」。
+ * 已经带 🔞 的不重复加。
+ */
+export function displayName(site: CmsSite): string {
+  const name = site.name || '';
+  if (name.startsWith(ADULT_MARK)) return name;
+  return isAdultSite(site) ? `${ADULT_MARK}${name}` : name;
+}
+
 export function convertToMoonTVPlus(sites: CmsSite[], cacheTime: number, filterAdult: boolean): MoonTVConfig {
   const apiSite: Record<string, ApiSiteEntry> = {};
   const usedKeys = new Set<string>();
@@ -222,7 +237,7 @@ export function convertToMoonTVPlus(sites: CmsSite[], cacheTime: number, filterA
 
     apiSite[key] = {
       api: site.api || site.apiUrl || '',
-      name: site.name || '',
+      name: displayName(site),
     };
   }
 
@@ -234,7 +249,7 @@ export function convertToTvbox(sites: CmsSite[], filterAdult: boolean): string {
   for (const site of sites) {
     if (filterAdult && isAdultSite(site)) continue;
     const api = site.api || site.apiUrl || '';
-    const name = site.name || '';
+    const name = displayName(site);
     const uptime = site.uptime == null ? '' : String(site.uptime);
     const apiType = site.apiType || 'json';
     lines.push(`${name}|${api}|${apiType}|${uptime}`);
