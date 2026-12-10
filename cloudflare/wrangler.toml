@@ -31,7 +31,7 @@ preview_id = "9b99300f2b034795ba6c7da378cceff8"
 SOURCE_URL = "https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json"
 # 逗号分隔的额外源，自动识别三种格式：裸采集站数组 / MoonTVPlus 明文 JSON / Base58 订阅串。
 # 这里用明文 JSON（最省 CPU）；换成自己的源或者 raw base58 直链也能吃。
-EXTRA_SOURCES = "https://pz.v88.qzz.io?format=0&source=full"
+EXTRA_SOURCES = "https://pz.v88.qzz.io?format=0&source=full,https://cdn.jsdelivr.net/gh/hafrey1/LunaTV-config@main/LunaTV-config.txt"
 CACHE_TIME = "7200"
 FETCH_TIMEOUT = "30"
 FETCH_RETRIES = "3"
@@ -41,3 +41,4 @@ PROBE_ENABLED = "true"
 PROBE_LIMIT = "25"
 PROBE_TIMEOUT = "8"
 PROBE_FAIL_THRESHOLD = "2"
+

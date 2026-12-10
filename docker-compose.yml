@@ -15,7 +15,7 @@ services:
       # 额外数据源，逗号分隔。自动识别三种格式：
       #   裸采集站数组 / MoonTVPlus 明文 JSON / Base58 订阅串
       # 与 Cloudflare Workers 版保持一致（73 站 → 98 站）
-      EXTRA_SOURCES: "https://pz.v88.qzz.io?format=0&source=full"
+      EXTRA_SOURCES: "https://pz.v88.qzz.io?format=0&source=full,https://cdn.jsdelivr.net/gh/hafrey1/LunaTV-config@main/LunaTV-config.txt"
       # 定时抓取的整点（本地时区小时数），每 6 小时一次
       FETCH_HOURS: "1,7,13,19"
       # 旧配置：设成正数则按固定间隔跑（秒），忽略 FETCH_HOURS。0 = 用 FETCH_HOURS
@@ -46,3 +46,4 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+
