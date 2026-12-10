@@ -88,25 +88,89 @@ def _tvbox_sites(data):
 
 
 def parse_tvbox_warehouse(text):
-    """TVBox 多仓：{"urls":[{"url":"...","name":"..."}]} → 子配置 URL 列表"""
+    """TVBox 多仓：uvls / storeHouse 两种写法都认
+
+    {"urls":[{"url":"...","name":"..."}]}
+    {"storeHouse":[{"sourceName":"...","sourceUrl":"..."}]}
+    """
     try:
-        data = json.loads((text or "").strip())
+        data = _loads_lenient((text or "").strip())
     except Exception:
         return []
     if not isinstance(data, dict):
         return []
-    urls = data.get("urls")
-    if not isinstance(urls, list):
-        return []
+
     out = []
-    for item in urls:
-        if isinstance(item, str) and item.startswith(("http://", "https://")):
-            out.append(item)
-        elif isinstance(item, dict):
-            u = item.get("url")
-            if isinstance(u, str) and u.startswith(("http://", "https://")):
-                out.append(u)
+    for key, field in (("urls", "url"), ("storeHouse", "sourceUrl")):
+        items = data.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, str) and item.startswith(("http://", "https://")):
+                out.append(item)
+            elif isinstance(item, dict):
+                u = item.get(field) or item.get("url")
+                if isinstance(u, str) and u.startswith(("http://", "https://")):
+                    out.append(u)
     return out
+
+
+def sanitize_json(text):
+    """把 TVBox 圈子里常见的「非严格 JSON」清洗成能解析的 JSON
+
+    实测这些配置里混着：BOM、`//` 行注释、`/* */` 块注释、尾逗号。
+    逐字符扫描（跟踪字符串状态），所以 `https://...` 里的斜杠不会被误删。
+    """
+    s = (text or "").lstrip("\ufeff")
+    out = []
+    i, n = 0, len(s)
+    in_str = False
+    esc = False
+    while i < n:
+        c = s[i]
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "/":
+                j = s.find("\n", i)
+                i = n if j < 0 else j + 1
+                continue
+            if nxt == "*":
+                j = s.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+        if c == ",":
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            if j < n and s[j] in "}]":
+                i += 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out).strip()
+
+
+def _loads_lenient(text):
+    """先按严格 JSON 解析，失败再清洗后重试；都不行抛 JSONDecodeError"""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return json.loads(sanitize_json(text))
 
 
 def parse_source_body(text):
@@ -117,12 +181,12 @@ def parse_source_body(text):
 
     via = "json"
     try:
-        data = json.loads(trimmed)
+        data = _loads_lenient(trimmed)
     except json.JSONDecodeError:
         if not looks_like_base58(trimmed):
             raise FatalFetchError(f"响应不是合法 JSON（前 80 字符：{trimmed[:80]!r}）")
         try:
-            data = json.loads(base58_decode(trimmed).decode("utf-8"))
+            data = _loads_lenient(base58_decode(trimmed).decode("utf-8"))
             via = "base58"
         except Exception as e:
             raise FatalFetchError(f"Base58 解码失败：{e}") from e
@@ -134,8 +198,12 @@ def parse_source_body(text):
 
     if isinstance(data, dict):
         # 形态 3：TVBox / OK影视 / CatVod 配置（sites 数组）
-        tvbox = _tvbox_sites(data)
-        if tvbox:
+        if isinstance(data.get("sites"), list):
+            tvbox = _tvbox_sites(data)
+            if not tvbox:
+                raise FatalFetchError(
+                    f"TVBox 配置里没有可用的 JSON 接口（{len(data.get('sites') or [])} 个站全是 spider/XML）"
+                )
             return tvbox
 
         api_site = data.get("api_site")

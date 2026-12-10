@@ -31,6 +31,63 @@ const UA =
 const TVBOX_WAREHOUSE_LIMIT = 5;
 
 /**
+ * 把 TVBox 圈子里常见的「非严格 JSON」清洗成能解析的 JSON。
+ *
+ * 实测这些配置里混着 BOM、`//` 行注释、`/* *\/` 块注释、尾逗号。
+ * 逐字符扫描并跟踪字符串状态，所以 `https://...` 里的斜杠不会被误删。
+ */
+export function sanitizeJson(text: string): string {
+  const s = text.replace(/^\uFEFF/, '');
+  const out: string[] = [];
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      out.push(c);
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out.push(c);
+      continue;
+    }
+    if (c === '/' && i + 1 < s.length) {
+      const nxt = s[i + 1];
+      if (nxt === '/') {
+        const j = s.indexOf('\n', i);
+        i = j < 0 ? s.length : j;
+        continue;
+      }
+      if (nxt === '*') {
+        const j = s.indexOf('*/', i + 2);
+        i = j < 0 ? s.length : j + 1;
+        continue;
+      }
+    }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < s.length && ' \t\r\n'.includes(s[j])) j++;
+      if (j < s.length && (s[j] === '}' || s[j] === ']')) continue;
+    }
+    out.push(c);
+  }
+  return out.join('').trim();
+}
+
+/** 先按严格 JSON 解析，失败再清洗后重试 */
+function parseJsonLenient(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return JSON.parse(sanitizeJson(text));
+  }
+}
+
+/**
  * TVBox / OK影视 / CatVod 配置里的 sites → MoonTV 能用的源。
  *
  * 只看 api 是不是 http(s) 地址：
@@ -59,25 +116,29 @@ export function parseTvboxSites(data: Record<string, unknown>): CmsSite[] {
   return sites;
 }
 
-/** TVBox 多仓：{"urls":[{"url":"...","name":"..."}]} → 子配置 URL 列表 */
+/** TVBox 多仓：urls / storeHouse 两种写法都认（后者是影视仓的写法） */
 export function parseTvboxWarehouse(text: string): string[] {
   let data: unknown;
   try {
-    data = JSON.parse(text.trim());
+    data = parseJsonLenient(text.trim());
   } catch {
     return [];
   }
   if (!data || typeof data !== 'object') return [];
-  const urls = (data as { urls?: unknown }).urls;
-  if (!Array.isArray(urls)) return [];
+  const rec = data as { urls?: unknown; storeHouse?: unknown };
   const out: string[] = [];
-  for (const item of urls) {
-    if (typeof item === 'string' && /^https?:\/\//i.test(item)) out.push(item);
-    else if (item && typeof item === 'object') {
-      const u = (item as { url?: unknown }).url;
-      if (typeof u === 'string' && /^https?:\/\//i.test(u)) out.push(u);
+  const take = (items: unknown, field: string): void => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (typeof item === 'string' && /^https?:\/\//i.test(item)) out.push(item);
+      else if (item && typeof item === 'object') {
+        const u = (item as Record<string, unknown>)[field] ?? (item as Record<string, unknown>).url;
+        if (typeof u === 'string' && /^https?:\/\//i.test(u)) out.push(u);
+      }
     }
-  }
+  };
+  take(rec.urls, 'url');
+  take(rec.storeHouse, 'sourceUrl');
   return out;
 }
 
@@ -95,7 +156,7 @@ export function parseSourceBody(text: string): CmsSite[] {
   let data: unknown;
   let via: string;
   try {
-    data = JSON.parse(trimmed);
+    data = parseJsonLenient(trimmed);
     via = 'json';
   } catch {
     if (!looksLikeBase58(trimmed)) {
@@ -104,7 +165,7 @@ export function parseSourceBody(text: string): CmsSite[] {
     // Base58 订阅：解出来的还是 JSON
     try {
       const decoded = new TextDecoder().decode(base58Decode(trimmed));
-      data = JSON.parse(decoded);
+      data = parseJsonLenient(decoded);
       via = 'base58';
     } catch (err) {
       throw new FatalFetchError(`Base58 解码失败：${err instanceof Error ? err.message : String(err)}`);
@@ -119,8 +180,16 @@ export function parseSourceBody(text: string): CmsSite[] {
 
   // 形态 3：TVBox / OK影视 / CatVod 配置（sites 数组）
   if (data && typeof data === 'object') {
-    const tvbox = parseTvboxSites(data as Record<string, unknown>);
-    if (tvbox.length > 0) return tvbox;
+    const rec = data as { sites?: unknown };
+    if (Array.isArray(rec.sites)) {
+      const tvbox = parseTvboxSites(rec as Record<string, unknown>);
+      if (tvbox.length === 0) {
+        throw new FatalFetchError(
+          `TVBox 配置里没有可用的 JSON 接口（${rec.sites.length} 个站全是 spider/XML）`,
+        );
+      }
+      return tvbox;
+    }
   }
 
   // 形态 2：MoonTVPlus / LunaTV 配置对象

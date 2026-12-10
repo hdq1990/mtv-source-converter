@@ -167,9 +167,24 @@ python main.py --once
 | MoonTVPlus 明文 JSON | `{"cache_time":7200,"api_site":{...}}` | 本项目的输出 |
 | Base58 订阅串 | 纯 base58 字符 | MoonTVPlus 订阅地址的内容 |
 | TVBox / OK影视 配置 | `{"sites":[{...}],"spider":"..."}` | 只取 `api` 是 http(s) 的站；spider 源（`csp_xxx`）和 `?ac=xml` 的 XML 接口跳过 |
-| TVBox 多仓 | `{"urls":[{"url":"..."}]}` | 展开第一层，最多 5 个子配置，单个失败不影响其它 |
+| TVBox 多仓 | `{"urls":[...]}` / `{"storeHouse":[...]}` | 展开第一层，最多 5 个子配置，单个失败不影响其它 |
 
-多仓展开的 5 个上限是给 Workers 留余量：一次 cron 里已经有抓源、25 个探测和若干 KV 读写，免费套餐单次只有 50 个 subrequest。
+TVBox 圈子的配置经常不是严格 JSON（BOM、`//` 注释、`/* */`、尾逗号），解析前会自动清洗，所以 `老刘备`、`聚玩` 这类带注释的配置也能直接吃。
+
+### 一个源多个地址 + 轮转缓存
+
+同一个订阅给了一堆镜像地址时，写成「名字=主地址|备用1|备用2」，主地址挂了自动换下一个：
+
+```toml
+EXTRA_SOURCES = "laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json"
+```
+
+- 地址顺序按**实测延迟**排的（快的在前），后面的当备用
+- Workers 版把每个源的抓取结果缓存在 KV（`extra_pool`），每次 cron 只重抓 `EXTRA_REFRESH_PER_RUN`（默认 6）个最旧的，其余用缓存 —— 否则 17 个订阅 + 25 个探测必然超 50 subrequest
+- 缓存 `EXTRA_TTL_HOURS`（默认 12）小时算过期；上次失败的源下一轮优先重试
+- Python 版没有 subrequest 限制，每次全量抓
+
+多仓展开的 5 个上限也是给 Workers 留余量：一次 cron 里已经有抓源、探测和若干 KV 读写，免费套餐单次只有 50 个 subrequest。
 
 ## 🔗 与 MoonTVPlus 配合使用
 

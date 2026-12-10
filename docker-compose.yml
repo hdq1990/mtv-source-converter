@@ -12,10 +12,11 @@ services:
     environment:
       # 主数据源（ziyuanzu.com 采集站 JSON）
       SOURCE_URL: https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json
-      # 额外数据源，逗号分隔。自动识别三种格式：
-      #   裸采集站数组 / MoonTVPlus 明文 JSON / Base58 订阅串
-      # 与 Cloudflare Workers 版保持一致（73 站 → 98 站）
-      EXTRA_SOURCES: "https://pz.v88.qzz.io?format=0&source=full"
+      # 额外数据源，逗号分隔。自动识别：裸采集站数组 / MoonTVPlus 明文 JSON /
+      # Base58 订阅串 / TVBox（OK影视）配置 / TVBox 多仓。
+      # 一个源多个地址写成 `名字=主地址|备用1|备用2`，按顺序回退。
+      # 与 Cloudflare Workers 版保持一致（JSON 接口多的排前面）
+      EXTRA_SOURCES: "pz=https://pz.v88.qzz.io?format=0&source=full,laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json,dongli=https://0.12yue.de5.net/tvbox/东篱.json,jinyu=https://jijietvbox.lol/jieluntan-jinyu.json,v=https://qist.wyfc.qzz.io/jsm.json,ruanjian=http://47.96.82.41:5188/api.json,jianpian=https://tv.203511.xyz/0821.json,juwan=https://0.12yue.de5.net/tvbox/聚玩.json|http://xhztv.top/xhz,tinghao=https://0.12yue.de5.net/tvbox/挺好.json,lainisi=https://jijietvbox.lol/jieluntan-cns.json|https://0.12yue.de5.net/tvbox/菜妮丝.json,zhouj=https://0.12yue.de5.net/tvbox/周J.json,junlao=http://home.jundie.top:81/top98.json,feimao=https://0.12yue.de5.net/tvbox/肥猫.json,xiaosa=https://0.12yue.de5.net/tvbox/潇洒.json,nanfeng=https://0.12yue.de5.net/tvbox/南风.json,moliyunbo=https://700sjro44343.vicp.fun/eggp/0211/tv.json"
       # 定时抓取的整点（本地时区小时数），每 6 小时一次
       FETCH_HOURS: "1,7,13,19"
       # 旧配置：设成正数则按固定间隔跑（秒），忽略 FETCH_HOURS。0 = 用 FETCH_HOURS
