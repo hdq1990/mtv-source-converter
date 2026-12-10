@@ -292,6 +292,9 @@ EXTRA_REFRESH_PER_RUN = "6"
 25 个探测一起撞上免费套餐的 50 subrequest 上限。缓存超过 `EXTRA_TTL_HOURS` 算过期，
 上一轮失败的源下一轮优先重试。
 
+**Workers 的 fetch 只允许标准端口**：像 `http://47.96.82.41:5188/api.json` 这种
+非标准端口在边缘永远抓不到（Python/Docker 版不受限）。这类源只在 Docker 版里配。
+
 合并规则：
 
 - **按 API 域名去重**，`main`（主源）优先级最高，`extra1/2/3…` 按配置顺序
