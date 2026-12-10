@@ -88,6 +88,11 @@ def _tvbox_sites(data):
             continue
         if not api.startswith(("http://", "https://")):
             continue
+        if raw.get("type") == 3:
+            continue  # spider（jar / drpy），MoonTV 没有运行时
+        path = api.split("?")[0].lower()
+        if path.endswith((".js", ".py", ".jar")):
+            continue  # drpy 的 js/py 蜘蛛，长得像 http 但同样用不了
         if "ac=xml" in api.lower():
             continue
         name = raw.get("name") or raw.get("key") or ""

@@ -111,9 +111,12 @@ export function parseTvboxSites(data: Record<string, unknown>): CmsSite[] {
   const sites: CmsSite[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const rec = item as { api?: unknown; name?: unknown; key?: unknown };
+    const rec = item as { api?: unknown; name?: unknown; key?: unknown; type?: unknown };
     const api = rec.api;
     if (typeof api !== 'string' || !/^https?:\/\//i.test(api)) continue;
+    if (rec.type === 3) continue; // spider（jar / drpy），MoonTV 没有运行时
+    const path = api.split('?')[0].toLowerCase();
+    if (path.endsWith('.js') || path.endsWith('.py') || path.endsWith('.jar')) continue;
     if (api.toLowerCase().includes('ac=xml')) continue;
     const name =
       typeof rec.name === 'string' && rec.name

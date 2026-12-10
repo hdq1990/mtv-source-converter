@@ -35,11 +35,11 @@ SOURCE_URL = "https://www.ziyuanzu.com/download/ziyuanzu-cms-interfaces.json"
 # 王二小、影视仓、摸鱼、盒子迷、宝盒、新接口、多仓等）转不出 MoonTV 源，没列。
 # 软件小哥哥（http://47.96.82.41:5188）只在 Docker 版里配：Workers 的 fetch
 # 不允许非标准端口，这种地址在边缘永远抓不到。
-EXTRA_SOURCES = "pz=https://pz.v88.qzz.io?format=0&source=full,laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json,dongli=https://0.12yue.de5.net/tvbox/东篱.json,jinyu=https://jijietvbox.lol/jieluntan-jinyu.json,v=https://qist.wyfc.qzz.io/jsm.json,jianpian=https://tv.203511.xyz/0821.json,juwan=https://0.12yue.de5.net/tvbox/聚玩.json|http://xhztv.top/xhz,tinghao=https://0.12yue.de5.net/tvbox/挺好.json,lainisi=https://jijietvbox.lol/jieluntan-cns.json|https://0.12yue.de5.net/tvbox/菜妮丝.json,zhouj=https://0.12yue.de5.net/tvbox/周J.json,junlao=http://home.jundie.top:81/top98.json,feimao=https://0.12yue.de5.net/tvbox/肥猫.json,xiaosa=https://0.12yue.de5.net/tvbox/潇洒.json,nanfeng=https://0.12yue.de5.net/tvbox/南风.json,moliyunbo=https://700sjro44343.vicp.fun/eggp/0211/tv.json,niuer=http://tvbox.王二小放牛娃.top|http://tvbox.xn--4kq62z5rby2qupq9ub.top|http://tv.999888987.xyz/|http://tv.999888123.xyz/|https://9280.kstore.vip/wex.json,fanty=http://www.饭太硬.com/tv|http://www.饭太硬.cc/tv|http://www.饭太硬.net/tv|http://www.饭太硬.art/tv|http://fty.xxooo.cf/tv|http://fty.888484.xyz/tv|http://fty.333232.xyz/tv"
+EXTRA_SOURCES = "pz=https://pz.v88.qzz.io?format=0&source=full,laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json,dongli=https://0.12yue.de5.net/tvbox/东篱.json,jinyu=https://jijietvbox.lol/jieluntan-jinyu.json,v=https://qist.wyfc.qzz.io/jsm.json,jianpian=https://tv.203511.xyz/0821.json,juwan=https://0.12yue.de5.net/tvbox/聚玩.json|http://xhztv.top/xhz,tinghao=https://0.12yue.de5.net/tvbox/挺好.json,lainisi=https://jijietvbox.lol/jieluntan-cns.json|https://0.12yue.de5.net/tvbox/菜妮丝.json,zhouj=https://0.12yue.de5.net/tvbox/周J.json,junlao=http://home.jundie.top:81/top98.json,feimao=https://0.12yue.de5.net/tvbox/肥猫.json,xiaosa=https://0.12yue.de5.net/tvbox/潇洒.json,nanfeng=https://0.12yue.de5.net/tvbox/南风.json,moliyunbo=https://700sjro44343.vicp.fun/eggp/0211/tv.json,niuer=http://tvbox.王二小放牛娃.top|http://tvbox.xn--4kq62z5rby2qupq9ub.top|http://tv.999888987.xyz/|http://tv.999888123.xyz/|https://9280.kstore.vip/wex.json,fanty=http://www.饭太硬.com/tv|http://www.饭太硬.cc/tv|http://www.饭太硬.net/tv|http://www.饭太硬.art/tv|http://fty.xxooo.cf/tv|http://fty.888484.xyz/tv|http://fty.333232.xyz/tv,cnb=https://cnb.cool/ayrjk/tvbox/-/git/raw/main/api.json,vcloudc=https://gh-proxy.com/https://raw.githubusercontent.com/vcloudc/tvbox/main/tw/api.json"
 # 额外源缓存多久重抓一次、每次刷新重抓几个（剩下的走 KV 缓存，
 # 避免和 25 个探测一起把免费套餐 50 个 subrequest 吃光）
 EXTRA_TTL_HOURS = "12"
-EXTRA_REFRESH_PER_RUN = "4"
+EXTRA_REFRESH_PER_RUN = "5"
 CACHE_TIME = "7200"
 FETCH_TIMEOUT = "30"
 FETCH_RETRIES = "3"
@@ -49,5 +49,6 @@ PROBE_ENABLED = "true"
 PROBE_LIMIT = "25"
 PROBE_TIMEOUT = "8"
 PROBE_FAIL_THRESHOLD = "2"
+
 
 
