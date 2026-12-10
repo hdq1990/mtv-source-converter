@@ -298,8 +298,13 @@ interface PoolEntry {
   fetched_at: string;
   ok: boolean;
   error?: string;
+  /** 多地址源下次从第几个地址开始试（失败会往后挪，避免总撞同一批镜像） */
+  next_index?: number;
 }
 type ExtraPool = Record<string, PoolEntry>;
+
+/** 单个额外源每次最多试几个地址（多了会把 subrequest 预算烧在坏镜像上） */
+const EXTRA_URL_ATTEMPTS = 2;
 
 /**
  * 抓取所有源 → 按域名合并去重 → 剔除已知死源 → 转换 → 编码 → 写 KV → 探测下一批。
@@ -322,8 +327,8 @@ export async function refresh(
   const extraSpecs = specs.slice(1);
 
   const mainRes = await fetchSites(mainSpec.urls[0], timeoutMs, retries);
-  if (!mainRes.ok) {
-    const error = mainRes.error ?? 'unknown';
+  if (!mainRes.ok || mainRes.sites.length === 0) {
+    const error = mainRes.error ?? (mainRes.ok ? '主源没有可用站点' : 'unknown');
     // 只写错误信息，保留下次成功时的数据继续对外服务
     await writeError(env.CONFIG, `[${trigger}] ${error}`);
     return {
@@ -334,9 +339,11 @@ export async function refresh(
 
   // ---- 额外源：每次只重抓一小批（最旧/没抓过的），其余走 KV 缓存 ----
   // 30 个订阅地址 × 每次全抓 = 30 次 fetch，加上 25 个探测就超了免费套餐的
-  // 50 subrequest。这里按 TTL 轮转，单个源的多个地址按 主→备 顺序回退。
+  // 50 subrequest。这里按 TTL 轮转，单个源的多个地址按 主→备 顺序回退，
+  // 每次最多试 EXTRA_URL_ATTEMPTS 个地址（失败下次从断点继续，避免把预算烧在
+  // 一堆同样抓不到的镜像上）。
   const ttlHours = Math.max(1, Number(env.EXTRA_TTL_HOURS ?? 12));
-  const refillBudget = Math.max(1, Math.min(12, Number(env.EXTRA_REFRESH_PER_RUN ?? 6)));
+  const refillBudget = Math.max(1, Math.min(12, Number(env.EXTRA_REFRESH_PER_RUN ?? 4)));
   const pool: ExtraPool = (await env.CONFIG.get<ExtraPool>(KEYS.extraPool, 'json')) ?? {};
 
   const stale = extraSpecs
@@ -354,23 +361,40 @@ export async function refresh(
     })
     .slice(0, refillBudget);
 
+  const nowIso = new Date().toISOString();
   const retried = await Promise.all(
     stale.map(async (spec) => {
-      for (const url of spec.urls) {
+      const total = spec.urls.length;
+      const start = (pool[spec.label]?.next_index ?? 0) % total;
+      let lastErr = '所有地址都抓不到';
+      for (let k = 0; k < Math.min(EXTRA_URL_ATTEMPTS, total); k++) {
+        const idx = (start + k) % total;
+        const url = spec.urls[idx];
         // 额外源只试一次：备用地址本身就是重试，别把 subrequest 花在退避上
         const r = await fetchSites(url, timeoutMs, 1);
-        if (r.ok && r.sites.length > 0) {
-          return { label: spec.label, entry: { sites: r.sites, url, fetched_at: new Date().toISOString(), ok: true } };
+        if (r.ok) {
+          return {
+            label: spec.label,
+            entry: {
+              sites: r.sites,
+              url,
+              fetched_at: nowIso,
+              ok: true,
+              next_index: idx,
+            },
+          };
         }
+        lastErr = r.error ?? 'unknown';
       }
       return {
         label: spec.label,
         entry: {
           sites: pool[spec.label]?.sites ?? [],
-          url: spec.urls[0],
-          fetched_at: new Date().toISOString(),
+          url: spec.urls[start],
+          fetched_at: nowIso,
           ok: false,
-          error: '所有地址都抓不到',
+          error: lastErr,
+          next_index: (start + EXTRA_URL_ATTEMPTS) % total,
         },
       };
     }),

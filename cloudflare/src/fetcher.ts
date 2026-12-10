@@ -24,8 +24,18 @@ export interface FetchResult {
 /** 区分「值得重试」和「重试也没用」 */
 class FatalFetchError extends Error {}
 
+/** 配置能解析，但里面没有 MoonTV 能用的源（比如 TVBox 全是 spider） */
+class EmptySourceError extends FatalFetchError {}
+
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+/**
+ * TVBox / 影视 APP 常用 UA。
+ * 有些接口按 UA 分流：浏览器 UA 拿到 HTML 落地页（甚至一张图片），
+ * okhttp 才返回真正的配置。首包不是 JSON 时会用它再要一次。
+ */
+const TVBOX_UA = 'okhttp/3.12.13';
 
 /** TVBox 多仓最多展开几个子配置（每层都是一次 subrequest，别吃光 50 的配额） */
 const TVBOX_WAREHOUSE_LIMIT = 5;
@@ -184,7 +194,7 @@ export function parseSourceBody(text: string): CmsSite[] {
     if (Array.isArray(rec.sites)) {
       const tvbox = parseTvboxSites(rec as Record<string, unknown>);
       if (tvbox.length === 0) {
-        throw new FatalFetchError(
+        throw new EmptySourceError(
           `TVBox 配置里没有可用的 JSON 接口（${rec.sites.length} 个站全是 spider/XML）`,
         );
       }
@@ -236,24 +246,26 @@ export async function fetchSites(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     attempts = attempt;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      let resp: Response;
-      try {
-        resp = await fetch(sourceUrl, {
-          signal: controller.signal,
-          headers: {
-            'User-Agent': UA,
-            Accept: 'application/json, text/plain, */*',
-            'Accept-Language': 'zh-CN,zh;q=0.9',
-          },
-          // 绕过 Cloudflare 的响应缓存，回源拿最新清单
-          cf: { cacheTtl: -1, cacheEverything: false },
-        } as RequestInit);
-      } finally {
-        clearTimeout(timer);
-      }
+      const doFetch = async (ua: string): Promise<Response> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          return await fetch(sourceUrl, {
+            signal: controller.signal,
+            headers: {
+              'User-Agent': ua,
+              Accept: 'application/json, text/plain, */*',
+              'Accept-Language': 'zh-CN,zh;q=0.9',
+            },
+            // 绕过 Cloudflare 的响应缓存，回源拿最新清单
+            cf: { cacheTtl: -1, cacheEverything: false },
+          } as RequestInit);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
 
+      let resp = await doFetch(UA);
       if (!resp.ok) {
         // 4xx 基本是配置或上游路由问题，重试意义不大；5xx 和限流才重试
         const retryable = resp.status >= 500 || resp.status === 429;
@@ -264,9 +276,20 @@ export async function fetchSites(
         throw new Error(msg);
       }
 
+      let text = await resp.text();
+      // 首包不是 JSON（HTML 落地页 / 图片）：换 TVBox 的 okhttp UA 再要一次
+      if (!/^\s*[{[]/.test(text)) {
+        const alt = await doFetch(TVBOX_UA);
+        if (alt.ok) {
+          const altText = await alt.text();
+          if (/^\s*[{[]/.test(altText)) text = altText;
+        } else if (alt.body) {
+          await alt.body.cancel().catch(() => {});
+        }
+      }
+
       // TVBox 多仓（{"urls":[...]}）：展开第一层子配置再合并；
       // 只在顶层展开，避免仓库套仓库把 subrequest 打爆
-      const text = await resp.text();
       if (depth === 0) {
         const warehouse = parseTvboxWarehouse(text);
         if (warehouse.length > 0) {
@@ -287,6 +310,11 @@ export async function fetchSites(
       const sites = parseSourceBody(text);
       return { ok: true, sites, attempts: attempt, elapsedMs: Date.now() - started };
     } catch (err) {
+      // 配置合法但里面没有 MoonTV 能用的源：算「抓取成功、产出为空」，
+      // 不要当成失败去试备用地址（10 个 TVBox 订阅里 8 个都是这种）
+      if (err instanceof EmptySourceError) {
+        return { ok: true, sites: [], attempts: attempt, elapsedMs: Date.now() - started };
+      }
       lastError = describe(err);
       if (err instanceof FatalFetchError) break;
       if (attempt < maxAttempts) {

@@ -1,4 +1,4 @@
-# MTV Source Converter - Docker Compose
+﻿# MTV Source Converter - Docker Compose
 # 每天四次（北京 01:00 / 07:00 / 13:00 / 19:00）从多个上游抓采集站清单，
 # 合并去重、剔除死源，转换为 MoonTVPlus 配置，通过 HTTP 提供订阅地址
 
@@ -17,7 +17,7 @@ services:
       # 一个源多个地址写成 `名字=主地址|备用1|备用2`，按顺序回退。
       # 比 Workers 版多一个 `ruanjian`（http://47.96.82.41:5188）：Workers 的 fetch
       # 不支持非标准端口，只能在 Docker/Python 版里用。
-      EXTRA_SOURCES: "pz=https://pz.v88.qzz.io?format=0&source=full,laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json,dongli=https://0.12yue.de5.net/tvbox/东篱.json,jinyu=https://jijietvbox.lol/jieluntan-jinyu.json,v=https://qist.wyfc.qzz.io/jsm.json,ruanjian=http://47.96.82.41:5188/api.json,jianpian=https://tv.203511.xyz/0821.json,juwan=https://0.12yue.de5.net/tvbox/聚玩.json|http://xhztv.top/xhz,tinghao=https://0.12yue.de5.net/tvbox/挺好.json,lainisi=https://jijietvbox.lol/jieluntan-cns.json|https://0.12yue.de5.net/tvbox/菜妮丝.json,zhouj=https://0.12yue.de5.net/tvbox/周J.json,junlao=http://home.jundie.top:81/top98.json,feimao=https://0.12yue.de5.net/tvbox/肥猫.json,xiaosa=https://0.12yue.de5.net/tvbox/潇洒.json,nanfeng=https://0.12yue.de5.net/tvbox/南风.json,moliyunbo=https://700sjro44343.vicp.fun/eggp/0211/tv.json"
+      EXTRA_SOURCES: "pz=https://pz.v88.qzz.io?format=0&source=full,laoliubei=https://raw.liucn.cc/box/m.json|https://raw.githubusercontent.com/liu673cn/box/main/m.json,xiaoma=https://0.12yue.de5.net/tvbox/小马.json|https://szyyds.cn/tv/x.json,dongli=https://0.12yue.de5.net/tvbox/东篱.json,jinyu=https://jijietvbox.lol/jieluntan-jinyu.json,v=https://qist.wyfc.qzz.io/jsm.json,ruanjian=http://47.96.82.41:5188/api.json,jianpian=https://tv.203511.xyz/0821.json,juwan=https://0.12yue.de5.net/tvbox/聚玩.json|http://xhztv.top/xhz,tinghao=https://0.12yue.de5.net/tvbox/挺好.json,lainisi=https://jijietvbox.lol/jieluntan-cns.json|https://0.12yue.de5.net/tvbox/菜妮丝.json,zhouj=https://0.12yue.de5.net/tvbox/周J.json,junlao=http://home.jundie.top:81/top98.json,feimao=https://0.12yue.de5.net/tvbox/肥猫.json,xiaosa=https://0.12yue.de5.net/tvbox/潇洒.json,nanfeng=https://0.12yue.de5.net/tvbox/南风.json,moliyunbo=https://700sjro44343.vicp.fun/eggp/0211/tv.json,niuer=http://tvbox.王二小放牛娃.top|http://tvbox.xn--4kq62z5rby2qupq9ub.top|http://tv.999888987.xyz/|http://tv.999888123.xyz/|https://9280.kstore.vip/wex.json,fanty=http://www.饭太硬.com/tv|http://www.饭太硬.cc/tv|http://www.饭太硬.net/tv|http://www.饭太硬.art/tv|http://fty.xxooo.cf/tv|http://fty.888484.xyz/tv|http://fty.333232.xyz/tv"
       # 定时抓取的整点（本地时区小时数），每 6 小时一次
       FETCH_HOURS: "1,7,13,19"
       # 旧配置：设成正数则按固定间隔跑（秒），忽略 FETCH_HOURS。0 = 用 FETCH_HOURS

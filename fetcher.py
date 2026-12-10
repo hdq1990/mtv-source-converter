@@ -36,6 +36,14 @@ class FatalFetchError(Exception):
     """重试也不会自愈的错误（格式不对、空数组、解码失败）"""
 
 
+class EmptySourceError(FatalFetchError):
+    """配置能解析，但里面没有 MoonTV 能用的源（TVBox 全是 spider）"""
+
+
+# TVBox / 影视 APP 常用 UA：有些接口按 UA 分流，浏览器 UA 只拿到 HTML 落地页
+TVBOX_UA = "okhttp/3.12.13"
+
+
 def base58_decode(text):
     """Base58 解码（与 cloudflare/src/base58.ts 的 base58Decode 等价）"""
     s = text.strip()
@@ -201,7 +209,7 @@ def parse_source_body(text):
         if isinstance(data.get("sites"), list):
             tvbox = _tvbox_sites(data)
             if not tvbox:
-                raise FatalFetchError(
+                raise EmptySourceError(
                     f"TVBox 配置里没有可用的 JSON 接口（{len(data.get('sites') or [])} 个站全是 spider/XML）"
                 )
             return tvbox
@@ -224,26 +232,36 @@ def parse_source_body(text):
     raise FatalFetchError(f"期望数组或配置对象，实际得到 {type(data).__name__}")
 
 
-def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT, _depth=0):
-    """下载并解析一个上游源，返回 list[dict]
-
-    支持 TVBox 多仓（{"urls":[...]}）：展开第一层子配置，
-    最多抓 TVBOX_WAREHOUSE_LIMIT 个，单个子配置失败不影响其它。
-    """
+def _http_get(url, timeout, ua):
     ctx = ssl.create_default_context()
     req = urllib.request.Request(url, headers={
-        "User-Agent": UA,
+        "User-Agent": ua,
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "zh-CN,zh;q=0.9",
     })
-
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         raw = resp.read()
-
     try:
-        text = raw.decode("utf-8")
+        return raw.decode("utf-8")
     except UnicodeDecodeError:
-        text = raw.decode("gbk", errors="replace")
+        return raw.decode("gbk", errors="replace")
+
+
+def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT, _depth=0):
+    """下载并解析一个上游源，返回 list[dict]
+
+    支持 TVBox 多仓（{"urls":[...]} / {"storeHouse":[...]}）：展开第一层子配置，
+    最多抓 TVBOX_WAREHOUSE_LIMIT 个，单个子配置失败不影响其它。
+    首包不是 JSON（HTML 落地页 / 图片）时换 TVBox 的 okhttp UA 再要一次。
+    """
+    text = _http_get(url, timeout, UA)
+    if not text.lstrip().startswith(("{", "[")):
+        try:
+            alt = _http_get(url, timeout, TVBOX_UA)
+            if alt.lstrip().startswith(("{", "[")):
+                text = alt
+        except Exception:
+            pass
 
     sub_urls = parse_tvbox_warehouse(text)
     if sub_urls and _depth == 0:
@@ -259,7 +277,12 @@ def fetch_sites(url=SOURCE_URL, timeout=FETCH_TIMEOUT, _depth=0):
             return merged
         raise FatalFetchError(f"多仓里的子配置都抓不到（{'; '.join(errors[:2])}）")
 
-    return parse_source_body(text)
+    try:
+        return parse_source_body(text)
+    except EmptySourceError as e:
+        # 配置合法、只是没有 MoonTV 能用的源：按「成功但为空」处理
+        print(f"  {e}")
+        return []
 
 
 def fetch_with_retry(url=SOURCE_URL, timeout=FETCH_TIMEOUT, retries=FETCH_RETRIES):
